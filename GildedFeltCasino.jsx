@@ -1,0 +1,1166 @@
+import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
+import {
+  Wallet, Spade, CircleDot, Cherry, Dices, Plus, History, TrendingUp, Trophy,
+  Coins, RotateCcw, Play, Volume2, VolumeX, X, Sparkles, ChevronRight, Lock,
+} from "lucide-react";
+
+/* ═══════════════════════════════════════════════════════════════
+   AUDIO ENGINE — Web Audio API synthesis, no external assets
+   ═══════════════════════════════════════════════════════════════ */
+let audioCtx = null;
+let audioEnabled = true;
+const getCtx = () => {
+  if (!audioCtx) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    audioCtx = new AC();
+  }
+  if (audioCtx.state === "suspended") audioCtx.resume();
+  return audioCtx;
+};
+const tone = (freq, dur, type = "sine", gain = 0.15, when = 0, decay = true) => {
+  if (!audioEnabled) return;
+  const ctx = getCtx();
+  if (!ctx) return;
+  const o = ctx.createOscillator();
+  const g = ctx.createGain();
+  o.type = type;
+  o.frequency.setValueAtTime(freq, ctx.currentTime + when);
+  g.gain.setValueAtTime(gain, ctx.currentTime + when);
+  if (decay) g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + when + dur);
+  o.connect(g).connect(ctx.destination);
+  o.start(ctx.currentTime + when);
+  o.stop(ctx.currentTime + when + dur + 0.02);
+};
+const noise = (dur, gain = 0.08, when = 0, hp = 2000) => {
+  if (!audioEnabled) return;
+  const ctx = getCtx();
+  if (!ctx) return;
+  const len = Math.floor(ctx.sampleRate * dur);
+  const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+  const d = buf.getChannelData(0);
+  for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / len);
+  const src = ctx.createBufferSource();
+  src.buffer = buf;
+  const f = ctx.createBiquadFilter();
+  f.type = "highpass";
+  f.frequency.value = hp;
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(gain, ctx.currentTime + when);
+  g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + when + dur);
+  src.connect(f).connect(g).connect(ctx.destination);
+  src.start(ctx.currentTime + when);
+};
+const SFX = {
+  chip: () => { tone(2800 + Math.random() * 600, 0.06, "triangle", 0.12); tone(4200, 0.04, "sine", 0.05, 0.02); },
+  flip: () => noise(0.09, 0.12, 0, 1200),
+  tick: () => tone(1800, 0.025, "square", 0.04),
+  reel: () => { noise(0.05, 0.05, 0, 3000); tone(600, 0.04, "square", 0.03); },
+  dice: () => { for (let i = 0; i < 4; i++) noise(0.05, 0.1, i * 0.06, 800); },
+  win: () => { [523, 659, 784, 1047].forEach((f, i) => tone(f, 0.35, "triangle", 0.14, i * 0.09)); tone(1319, 0.6, "sine", 0.1, 0.4); },
+  bigWin: () => { [523, 659, 784, 1047, 1319, 1568].forEach((f, i) => { tone(f, 0.5, "triangle", 0.14, i * 0.1); tone(f / 2, 0.5, "sine", 0.07, i * 0.1); }); },
+  lose: () => { tone(280, 0.35, "sawtooth", 0.06); tone(200, 0.45, "sawtooth", 0.06, 0.18); },
+  push: () => tone(660, 0.15, "sine", 0.1),
+};
+
+/* ═══════════════════════════════════════════════════════════════
+   SHARED CONSTANTS & HELPERS
+   ═══════════════════════════════════════════════════════════════ */
+const CHIPS = [1, 5, 25, 100, 500];
+const CHIP_STYLE = {
+  1: "from-slate-100 to-slate-300 text-slate-900 border-slate-400",
+  5: "from-red-500 to-red-700 text-white border-red-300",
+  25: "from-emerald-500 to-emerald-700 text-white border-emerald-300",
+  100: "from-slate-800 to-black text-yellow-300 border-slate-500",
+  500: "from-purple-600 to-purple-900 text-yellow-200 border-purple-300",
+};
+const fmt = (n) => n.toLocaleString(undefined, { maximumFractionDigits: 2 });
+const now = () => new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+
+function Chip({ value, size = "md", onClick, active, disabled }) {
+  const sz = size === "sm" ? "w-9 h-9 text-[10px]" : "w-12 h-12 text-xs";
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      onClick={onClick}
+      className={`${sz} rounded-full bg-gradient-to-br ${CHIP_STYLE[value]} border-4 border-dashed font-bold shadow-lg transition-transform
+        ${active ? "ring-4 ring-yellow-400 scale-110" : "hover:scale-105"} ${disabled ? "opacity-40 cursor-not-allowed" : ""} focus:outline-none focus-visible:ring-4 focus-visible:ring-yellow-300`}
+      aria-label={`${value} chip`}
+    >
+      {value}
+    </button>
+  );
+}
+
+function Glass({ children, className = "" }) {
+  return (
+    <div className={`rounded-2xl border border-yellow-500/20 bg-slate-900/80 backdrop-blur-md shadow-[0_8px_32px_rgba(0,0,0,0.45)] ${className}`}>
+      {children}
+    </div>
+  );
+}
+
+function GoldButton({ children, onClick, disabled, className = "", variant = "gold" }) {
+  const styles = {
+    gold: "bg-gradient-to-b from-yellow-300 via-yellow-500 to-amber-600 text-slate-950 hover:from-yellow-200",
+    dark: "bg-slate-800/80 text-yellow-200 border border-yellow-500/30 hover:bg-slate-700",
+    red: "bg-gradient-to-b from-red-500 to-red-800 text-white hover:from-red-400",
+  };
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      className={`px-4 py-2 rounded-lg font-semibold tracking-wide text-sm shadow-md transition
+        ${styles[variant]} ${disabled ? "opacity-40 cursor-not-allowed" : "active:scale-95"} focus:outline-none focus-visible:ring-2 focus-visible:ring-yellow-300 ${className}`}
+    >
+      {children}
+    </button>
+  );
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   BLACKJACK
+   ═══════════════════════════════════════════════════════════════ */
+const SUITS = ["♠", "♥", "♦", "♣"];
+const RANKS = ["A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K"];
+function buildShoe(decks = 6) {
+  const cards = [];
+  for (let d = 0; d < decks; d++) for (const s of SUITS) for (const r of RANKS) cards.push({ r, s });
+  for (let i = cards.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [cards[i], cards[j]] = [cards[j], cards[i]];
+  }
+  return cards;
+}
+function handValue(cards) {
+  let total = 0, aces = 0;
+  for (const c of cards) {
+    if (c.r === "A") { aces++; total += 11; }
+    else if (["K", "Q", "J"].includes(c.r)) total += 10;
+    else total += parseInt(c.r, 10);
+  }
+  while (total > 21 && aces > 0) { total -= 10; aces--; }
+  return { total, soft: aces > 0 };
+}
+
+function PlayingCard({ card, hidden, delay = 0 }) {
+  const red = card && (card.s === "♥" || card.s === "♦");
+  return (
+    <div
+      className="w-14 h-20 sm:w-16 sm:h-24 rounded-lg shadow-xl relative flex-shrink-0 animate-[dealIn_.35s_ease-out_both]"
+      style={{ animationDelay: `${delay}ms` }}
+    >
+      {hidden ? (
+        <div className="w-full h-full rounded-lg bg-gradient-to-br from-slate-800 to-slate-950 border-2 border-yellow-500/60 flex items-center justify-center">
+          <div className="w-8 h-12 rounded border border-yellow-500/40 bg-[repeating-linear-gradient(45deg,#eab30833_0_3px,transparent_3px_6px)]" />
+        </div>
+      ) : (
+        <div className={`w-full h-full rounded-lg bg-gradient-to-br from-white to-slate-200 border border-slate-300 p-1 flex flex-col justify-between ${red ? "text-red-600" : "text-slate-900"}`}>
+          <div className="text-sm font-bold leading-none">{card.r}<div className="text-xs">{card.s}</div></div>
+          <div className="text-2xl text-center leading-none">{card.s}</div>
+          <div className="text-sm font-bold leading-none rotate-180 self-end">{card.r}<div className="text-xs">{card.s}</div></div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Blackjack({ wallet, chip, setBusy }) {
+  const shoeRef = useRef(buildShoe());
+  const [dealer, setDealer] = useState([]);
+  const [hands, setHands] = useState([]); // [{cards, bet, done, doubled, result}]
+  const [active, setActive] = useState(0);
+  const [phase, setPhase] = useState("bet"); // bet | play | dealer | done
+  const [bet, setBet] = useState(0);
+  const [msg, setMsg] = useState("Place your wager to be dealt in.");
+
+  const draw = () => {
+    if (shoeRef.current.length < 60) shoeRef.current = buildShoe();
+    return shoeRef.current.pop();
+  };
+
+  useEffect(() => { setBusy(phase === "play" || phase === "dealer"); }, [phase, setBusy]);
+
+  const addBet = () => {
+    if (wallet.balance < bet + chip) return;
+    SFX.chip();
+    setBet((b) => b + chip);
+  };
+
+  const deal = () => {
+    if (bet <= 0 || wallet.balance < bet) return;
+    wallet.stake(bet);
+    const p = [draw(), draw()];
+    const d = [draw(), draw()];
+    SFX.flip(); setTimeout(SFX.flip, 120); setTimeout(SFX.flip, 240);
+    setDealer(d);
+    setHands([{ cards: p, bet, done: false, doubled: false, result: null }]);
+    setActive(0);
+    const pv = handValue(p).total, dv = handValue(d).total;
+    if (pv === 21 || dv === 21) {
+      const hs = [{ cards: p, bet, done: true, doubled: false, result: null }];
+      setPhase("done");
+      settle(hs, d);
+      return;
+    }
+    setPhase("play");
+    setMsg("Hit, stand, double, or split.");
+  };
+
+  const settle = (finalHands, dealerCards) => {
+    const dv = handValue(dealerCards).total;
+    const dNatural = dealerCards.length === 2 && dv === 21;
+    let total = 0;
+    let wager = 0;
+    const settled = finalHands.map((h) => {
+      const pv = handValue(h.cards).total;
+      const natural = h.cards.length === 2 && pv === 21 && finalHands.length === 1;
+      let payout = 0, result;
+      wager += h.bet;
+      if (pv > 21) { result = "Bust"; }
+      else if (natural && !dNatural) { payout = h.bet * 2.5; result = "Blackjack 3:2"; }
+      else if (dv > 21) { payout = h.bet * 2; result = "Dealer busts"; }
+      else if (pv > dv) { payout = h.bet * 2; result = "Win"; }
+      else if (pv === dv) { payout = h.bet; result = "Push"; }
+      else result = "Lose";
+      total += payout;
+      return { ...h, result, done: true };
+    });
+    setHands(settled);
+    wallet.resolve("Blackjack", wager, total);
+    const net = total - wager;
+    setMsg(net > 0 ? `You win ${fmt(net)} chips.` : net === 0 ? "Push — wager returned." : `House takes ${fmt(-net)} chips.`);
+    if (net > 0) (net >= wager * 1.5 ? SFX.bigWin : SFX.win)(); else if (net === 0) SFX.push(); else SFX.lose();
+    setPhase("done");
+  };
+
+  const advance = (hs, idx) => {
+    let next = idx + 1;
+    while (next < hs.length && hs[next].done) next++;
+    if (next < hs.length) { setActive(next); setHands(hs); }
+    else runDealer(hs);
+  };
+
+  const runDealer = (hs) => {
+    setHands(hs);
+    setPhase("dealer");
+    setMsg("Dealer reveals.");
+    const allBust = hs.every((h) => handValue(h.cards).total > 21);
+    let d = [...dealer];
+    let steps = 0;
+    const step = () => {
+      const v = handValue(d);
+      if (!allBust && (v.total < 17 || (v.total === 17 && v.soft))) {
+        d = [...d, draw()];
+        SFX.flip();
+        setDealer([...d]);
+        steps++;
+        setTimeout(step, 600);
+      } else settle(hs, d);
+    };
+    setTimeout(step, 500);
+  };
+
+  const hit = () => {
+    const hs = hands.map((h) => ({ ...h, cards: [...h.cards] }));
+    hs[active].cards.push(draw());
+    SFX.flip();
+    const v = handValue(hs[active].cards).total;
+    if (v >= 21) { hs[active].done = true; advance(hs, active); } else setHands(hs);
+  };
+  const stand = () => {
+    const hs = hands.map((h) => ({ ...h }));
+    hs[active].done = true;
+    advance(hs, active);
+  };
+  const canDouble = phase === "play" && hands[active]?.cards.length === 2 && wallet.balance >= hands[active]?.bet;
+  const doubleDown = () => {
+    if (!canDouble) return;
+    const hs = hands.map((h) => ({ ...h, cards: [...h.cards] }));
+    wallet.stake(hs[active].bet);
+    SFX.chip();
+    hs[active].bet *= 2;
+    hs[active].doubled = true;
+    hs[active].cards.push(draw());
+    SFX.flip();
+    hs[active].done = true;
+    advance(hs, active);
+  };
+  const canSplit = phase === "play" && hands[active]?.cards.length === 2 &&
+    handValue([hands[active].cards[0]]).total === handValue([hands[active].cards[1]]).total &&
+    hands.length < 4 && wallet.balance >= hands[active]?.bet;
+  const split = () => {
+    if (!canSplit) return;
+    const hs = hands.map((h) => ({ ...h, cards: [...h.cards] }));
+    const h = hs[active];
+    wallet.stake(h.bet);
+    SFX.chip();
+    const second = { cards: [h.cards[1], draw()], bet: h.bet, done: false, doubled: false, result: null };
+    h.cards = [h.cards[0], draw()];
+    hs.splice(active + 1, 0, second);
+    SFX.flip();
+    setHands(hs);
+  };
+  const reset = () => { setHands([]); setDealer([]); setPhase("bet"); setMsg("Place your wager to be dealt in."); setBet(0); };
+
+  const dv = handValue(dealer);
+  return (
+    <div className="space-y-4">
+      <div className="rounded-3xl p-4 sm:p-6 min-h-[420px] bg-[radial-gradient(ellipse_at_top,#0b6b4f,#064e3b_55%,#03302a)] border-4 border-yellow-600/50 shadow-inner relative">
+        <div className="absolute top-3 left-1/2 -translate-x-1/2 text-[10px] sm:text-xs tracking-[0.35em] uppercase text-amber-200">Blackjack pays 3 to 2 · Dealer hits soft 17</div>
+        <div className="mt-6 text-center">
+          <div className="text-amber-50 text-xs uppercase tracking-widest mb-2">
+            Dealer {phase !== "bet" && (phase === "play" ? `· showing ${handValue([dealer[0]]).total}` : `· ${dv.total}`)}
+          </div>
+          <div className="flex justify-center gap-2 min-h-[6rem]">
+            {dealer.map((c, i) => <PlayingCard key={i} card={c} hidden={phase === "play" && i === 1} delay={i * 120} />)}
+          </div>
+        </div>
+        <div className="mt-6 flex flex-wrap justify-center gap-4">
+          {hands.map((h, i) => {
+            const v = handValue(h.cards);
+            return (
+              <div key={i} className={`p-2 rounded-xl transition ${i === active && phase === "play" ? "ring-2 ring-yellow-400 bg-yellow-400/10" : ""}`}>
+                <div className="text-center text-amber-50 text-xs mb-1">
+                  {v.total}{v.soft && v.total <= 21 ? " (soft)" : ""} · {h.bet}{h.doubled ? " ×2" : ""}
+                  {h.result && <span className={`ml-2 font-bold ${/Win|Black|busts/.test(h.result) ? "text-yellow-300" : h.result === "Push" ? "text-slate-200" : "text-red-300"}`}>{h.result}</span>}
+                </div>
+                <div className="flex gap-2">{h.cards.map((c, j) => <PlayingCard key={j} card={c} delay={j * 120} />)}</div>
+              </div>
+            );
+          })}
+        </div>
+        <div className="mt-6 text-center text-yellow-100 text-sm font-medium min-h-[1.5rem]">{msg}</div>
+      </div>
+
+      <Glass className="p-4 flex flex-wrap items-center justify-center gap-3">
+        {phase === "bet" || phase === "done" ? (
+          <>
+            <div className="text-sm text-amber-50">Wager: <span className="font-mono font-bold text-yellow-300">{fmt(bet)}</span></div>
+            <GoldButton variant="dark" onClick={addBet} disabled={wallet.balance < bet + chip}><Plus size={14} className="inline" /> {chip}</GoldButton>
+            <GoldButton variant="dark" onClick={() => setBet(0)} disabled={bet === 0}>Clear</GoldButton>
+            {phase === "done" && <GoldButton variant="dark" onClick={reset}><RotateCcw size={14} className="inline mr-1" />New hand</GoldButton>}
+            <GoldButton onClick={() => { if (phase === "done") { setHands([]); setDealer([]); } deal(); }} disabled={bet <= 0 || wallet.balance < bet}>
+              <Play size={14} className="inline mr-1" />Deal
+            </GoldButton>
+          </>
+        ) : (
+          <>
+            <GoldButton onClick={hit} disabled={phase !== "play"}>Hit</GoldButton>
+            <GoldButton variant="dark" onClick={stand} disabled={phase !== "play"}>Stand</GoldButton>
+            <GoldButton variant="dark" onClick={doubleDown} disabled={!canDouble}>Double</GoldButton>
+            <GoldButton variant="dark" onClick={split} disabled={!canSplit}>Split</GoldButton>
+          </>
+        )}
+      </Glass>
+    </div>
+  );
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   EUROPEAN ROULETTE
+   ═══════════════════════════════════════════════════════════════ */
+const WHEEL = [0, 32, 15, 19, 4, 21, 2, 25, 17, 34, 6, 27, 13, 36, 11, 30, 8, 23, 10, 5, 24, 16, 33, 1, 20, 14, 31, 9, 22, 18, 29, 7, 28, 12, 35, 3, 26];
+const REDS = new Set([1, 3, 5, 7, 9, 12, 14, 16, 18, 19, 21, 23, 25, 27, 30, 32, 34, 36]);
+const numColor = (n) => (n === 0 ? "green" : REDS.has(n) ? "red" : "black");
+const easeOut = (t) => 1 - Math.pow(1 - t, 3.2);
+
+function rouletteWins(betKey, n) {
+  if (betKey.startsWith("n:")) return parseInt(betKey.slice(2), 10) === n ? 35 : -1;
+  if (n === 0) return -1;
+  switch (betKey) {
+    case "red": return REDS.has(n) ? 1 : -1;
+    case "black": return !REDS.has(n) ? 1 : -1;
+    case "even": return n % 2 === 0 ? 1 : -1;
+    case "odd": return n % 2 === 1 ? 1 : -1;
+    case "low": return n <= 18 ? 1 : -1;
+    case "high": return n >= 19 ? 1 : -1;
+    case "d1": return n <= 12 ? 2 : -1;
+    case "d2": return n > 12 && n <= 24 ? 2 : -1;
+    case "d3": return n > 24 ? 2 : -1;
+    case "c1": return n % 3 === 1 ? 2 : -1;
+    case "c2": return n % 3 === 2 ? 2 : -1;
+    case "c3": return n % 3 === 0 ? 2 : -1;
+    default: return -1;
+  }
+}
+
+function RouletteWheel({ spinning, winner, onDone }) {
+  const canvasRef = useRef(null);
+  const stateRef = useRef({ wheel: 0, ball: 0, ballR: 1 });
+  const rafRef = useRef(null);
+
+  const drawWheel = useCallback((wheelAngle, ballAngle, ballRadiusFrac, highlight) => {
+    const cv = canvasRef.current;
+    if (!cv) return;
+    const ctx = cv.getContext("2d");
+    const W = cv.width, H = cv.height, cx = W / 2, cy = H / 2, R = W / 2 - 6;
+    ctx.clearRect(0, 0, W, H);
+    // outer rim
+    const rim = ctx.createRadialGradient(cx, cy, R * 0.85, cx, cy, R);
+    rim.addColorStop(0, "#7c5a12"); rim.addColorStop(0.5, "#eab308"); rim.addColorStop(1, "#5a3f0a");
+    ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.fillStyle = rim; ctx.fill();
+    // ball track
+    ctx.beginPath(); ctx.arc(cx, cy, R * 0.9, 0, Math.PI * 2); ctx.fillStyle = "#1b1410"; ctx.fill();
+    // pockets
+    const seg = (Math.PI * 2) / WHEEL.length;
+    const pr = R * 0.78;
+    WHEEL.forEach((n, i) => {
+      const a0 = wheelAngle + i * seg - Math.PI / 2 - seg / 2;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.arc(cx, cy, pr, a0, a0 + seg);
+      ctx.closePath();
+      const col = numColor(n);
+      ctx.fillStyle = highlight === n ? "#fde047" : col === "red" ? "#b91c1c" : col === "black" ? "#111827" : "#047857";
+      ctx.fill();
+      ctx.strokeStyle = "#eab308"; ctx.lineWidth = 1; ctx.stroke();
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(a0 + seg / 2);
+      ctx.fillStyle = highlight === n ? "#111" : "#fef3c7";
+      ctx.font = `bold ${Math.round(R * 0.075)}px Georgia, serif`;
+      ctx.textAlign = "center";
+      ctx.fillText(String(n), pr * 0.88, R * 0.028);
+      ctx.restore();
+    });
+    // hub
+    const hub = ctx.createRadialGradient(cx, cy, 0, cx, cy, pr * 0.55);
+    hub.addColorStop(0, "#fde68a"); hub.addColorStop(0.6, "#a16207"); hub.addColorStop(1, "#3f2a05");
+    ctx.beginPath(); ctx.arc(cx, cy, pr * 0.55, 0, Math.PI * 2); ctx.fillStyle = hub; ctx.fill();
+    ctx.beginPath(); ctx.arc(cx, cy, pr * 0.5, 0, Math.PI * 2); ctx.fillStyle = "#064e3b"; ctx.fill();
+    ctx.strokeStyle = "#eab308"; ctx.lineWidth = 2; ctx.stroke();
+    // spokes
+    for (let k = 0; k < 4; k++) {
+      ctx.save(); ctx.translate(cx, cy); ctx.rotate(wheelAngle + (k * Math.PI) / 2);
+      ctx.fillStyle = "#eab308"; ctx.fillRect(-2, -pr * 0.5, 4, pr * 0.5); ctx.restore();
+    }
+    // ball
+    const br = R * (0.86 - 0.08 * (1 - ballRadiusFrac));
+    const bx = cx + Math.cos(ballAngle - Math.PI / 2) * br, by = cy + Math.sin(ballAngle - Math.PI / 2) * br;
+    const bg = ctx.createRadialGradient(bx - 2, by - 2, 1, bx, by, R * 0.03);
+    bg.addColorStop(0, "#fff"); bg.addColorStop(1, "#9ca3af");
+    ctx.beginPath(); ctx.arc(bx, by, R * 0.03, 0, Math.PI * 2); ctx.fillStyle = bg; ctx.fill();
+    // pointer
+    ctx.beginPath(); ctx.moveTo(cx - 8, 2); ctx.lineTo(cx + 8, 2); ctx.lineTo(cx, 18); ctx.closePath();
+    ctx.fillStyle = "#fde047"; ctx.fill();
+  }, []);
+
+  useEffect(() => { drawWheel(stateRef.current.wheel, stateRef.current.ball, 1, spinning ? null : winner); }, [drawWheel, winner, spinning]);
+
+  useEffect(() => {
+    if (!spinning || winner == null) return;
+    const seg = (Math.PI * 2) / WHEEL.length;
+    const idx = WHEEL.indexOf(winner);
+    const w0 = stateRef.current.wheel, b0 = stateRef.current.ball;
+    const wheelDelta = Math.PI * 2 * (3 + Math.random() * 2);
+    const wEnd = w0 + wheelDelta;
+    // ball must end with (ball - wheel) ≡ idx*seg (pointer at top, pocket i centered at wheelAngle + i*seg)
+    const targetRel = idx * seg;
+    let bEnd = wEnd + targetRel;
+    // ball travels backwards: pick bEnd = b0 - k*2π + offset
+    while (bEnd > b0 - Math.PI * 2 * 7) bEnd -= Math.PI * 2;
+    const dur = 6500;
+    const start = performance.now();
+    let lastTick = -1;
+    const frame = (t) => {
+      const p = Math.min(1, (t - start) / dur);
+      const e = easeOut(p);
+      const wheel = w0 + (wEnd - w0) * e;
+      const ball = b0 + (bEnd - b0) * easeOut(Math.min(1, p * 1.05));
+      const drop = p > 0.7 ? (p - 0.7) / 0.3 : 0;
+      stateRef.current = { wheel, ball, ballR: 1 - drop };
+      const tickBucket = Math.floor(ball / seg);
+      if (tickBucket !== lastTick && p < 0.98) { SFX.tick(); lastTick = tickBucket; }
+      drawWheel(wheel, ball, 1 - drop, p >= 1 ? winner : null);
+      if (p < 1) rafRef.current = requestAnimationFrame(frame);
+      else onDone();
+    };
+    rafRef.current = requestAnimationFrame(frame);
+    return () => cancelAnimationFrame(rafRef.current);
+  }, [spinning, winner, drawWheel, onDone]);
+
+  return <canvas ref={canvasRef} width={360} height={360} className="w-full max-w-[360px] mx-auto drop-shadow-2xl rounded-full" />;
+}
+
+function Roulette({ wallet, chip, setBusy }) {
+  const [bets, setBets] = useState({});
+  const [spinning, setSpinning] = useState(false);
+  const [winner, setWinner] = useState(null);
+  const [last, setLast] = useState([]);
+  const [msg, setMsg] = useState("Tap the layout to place chips.");
+  const totalBet = Object.values(bets).reduce((a, b) => a + b, 0);
+
+  useEffect(() => setBusy(spinning), [spinning, setBusy]);
+
+  const place = (key) => {
+    if (spinning || wallet.balance < chip) return;
+    SFX.chip();
+    wallet.stake(chip);
+    setBets((b) => ({ ...b, [key]: (b[key] || 0) + chip }));
+  };
+  const clear = () => { if (spinning) return; wallet.refund(totalBet); setBets({}); };
+
+  const spin = () => {
+    if (spinning || totalBet === 0) return;
+    const n = Math.floor(Math.random() * 37);
+    setWinner(n);
+    setSpinning(true);
+    setMsg("No more bets.");
+  };
+  const onDone = useCallback(() => {
+    setSpinning(false);
+    setBets((b) => {
+      let payout = 0;
+      for (const [k, amt] of Object.entries(b)) {
+        const m = rouletteWins(k, winner);
+        if (m > 0) payout += amt * (m + 1);
+      }
+      wallet.resolve("Roulette", totalBet, payout);
+      const net = payout - totalBet;
+      setMsg(`${winner} ${numColor(winner)} · ${net > 0 ? `You win ${fmt(net)}` : net === 0 ? "Break even" : `Lost ${fmt(-net)}`}`);
+      if (net > 0) (net >= totalBet * 5 ? SFX.bigWin : SFX.win)(); else SFX.lose();
+      setLast((l) => [winner, ...l].slice(0, 12));
+      return {};
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [winner, totalBet]);
+
+  const Cell = ({ k, label, cls = "", span = "" }) => (
+    <button
+      type="button"
+      onClick={() => place(k)}
+      className={`relative flex items-center justify-center font-bold border border-yellow-500/50 transition hover:brightness-125 focus:outline-none focus-visible:ring-2 focus-visible:ring-yellow-300 ${cls} ${span}`}
+      style={{ minHeight: 34 }}
+    >
+      {label}
+      {bets[k] && (
+        <span className="absolute -top-1 -right-1 w-6 h-6 rounded-full bg-gradient-to-br from-yellow-200 to-amber-500 text-slate-900 text-[10px] font-black flex items-center justify-center border border-dashed border-amber-800 shadow">
+          {bets[k]}
+        </span>
+      )}
+    </button>
+  );
+
+  const numCls = (n) => (numColor(n) === "red" ? "bg-red-700 text-white" : numColor(n) === "black" ? "bg-slate-900 text-white" : "bg-emerald-700 text-white");
+
+  return (
+    <div className="grid lg:grid-cols-[360px_1fr] gap-4 items-start">
+      <div className="space-y-3">
+        <RouletteWheel spinning={spinning} winner={winner} onDone={onDone} />
+        <div className="flex justify-center gap-1 flex-wrap">
+          {last.map((n, i) => (
+            <span key={i} className={`w-7 h-7 rounded-full text-xs font-bold flex items-center justify-center ${numCls(n)} ${i === 0 ? "ring-2 ring-yellow-300" : "opacity-70"}`}>{n}</span>
+          ))}
+        </div>
+      </div>
+      <div className="space-y-3">
+        <div className="rounded-2xl p-3 bg-[#064e3b] border-4 border-yellow-600/50 overflow-x-auto">
+          <div className="min-w-[520px] text-xs sm:text-sm text-white">
+            <div className="grid" style={{ gridTemplateColumns: "44px repeat(12, 1fr) 44px" }}>
+              <Cell k="n:0" label="0" cls="bg-emerald-700 row-span-3" span="row-span-3" />
+              {[3, 2, 1].map((row) => (
+                <React.Fragment key={row}>
+                  {Array.from({ length: 12 }, (_, i) => i * 3 + row).map((n) => (
+                    <Cell key={n} k={`n:${n}`} label={n} cls={`${numCls(n)} ${!spinning && winner === n ? "ring-4 ring-inset ring-yellow-300 animate-pulse" : ""}`} />
+                  ))}
+                  <Cell k={`c${row}`} label="2:1" cls="bg-emerald-900 text-white" />
+                </React.Fragment>
+              ))}
+            </div>
+            <div className="grid mt-1" style={{ gridTemplateColumns: "44px repeat(3, 1fr) 44px" }}>
+              <div />
+              <Cell k="d1" label="1st 12" cls="bg-emerald-900 text-white" />
+              <Cell k="d2" label="2nd 12" cls="bg-emerald-900 text-white" />
+              <Cell k="d3" label="3rd 12" cls="bg-emerald-900 text-white" />
+              <div />
+            </div>
+            <div className="grid mt-1" style={{ gridTemplateColumns: "44px repeat(6, 1fr) 44px" }}>
+              <div />
+              <Cell k="low" label="1–18" cls="bg-emerald-900 text-white" />
+              <Cell k="even" label="Even" cls="bg-emerald-900 text-white" />
+              <Cell k="red" label="Red" cls="bg-red-700" />
+              <Cell k="black" label="Black" cls="bg-slate-900" />
+              <Cell k="odd" label="Odd" cls="bg-emerald-900 text-white" />
+              <Cell k="high" label="19–36" cls="bg-emerald-900 text-white" />
+              <div />
+            </div>
+          </div>
+        </div>
+        <Glass className="p-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="text-sm text-white">{msg}</div>
+          <div className="flex items-center gap-2">
+            <span className="text-xs text-amber-50">On table: <b className="font-mono text-yellow-300">{fmt(totalBet)}</b></span>
+            <GoldButton variant="dark" onClick={clear} disabled={spinning || totalBet === 0}>Clear</GoldButton>
+            <GoldButton onClick={spin} disabled={spinning || totalBet === 0}><Play size={14} className="inline mr-1" />Spin</GoldButton>
+          </div>
+        </Glass>
+      </div>
+    </div>
+  );
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   5-REEL SLOTS
+   ═══════════════════════════════════════════════════════════════ */
+const SYMBOLS = [
+  { id: "W", glyph: "💎", name: "Wild", weight: 2, pay: [0, 0, 50, 200, 1000], wild: true },
+  { id: "S", glyph: "⭐", name: "Scatter", weight: 3, pay: [0, 0, 0, 0, 0], scatter: true },
+  { id: "7", glyph: "7️⃣", name: "Lucky 7", weight: 4, pay: [0, 0, 30, 120, 500] },
+  { id: "B", glyph: "🎰", name: "Bar", weight: 6, pay: [0, 0, 20, 80, 300] },
+  { id: "L", glyph: "🔔", name: "Bell", weight: 8, pay: [0, 0, 15, 50, 200] },
+  { id: "C", glyph: "🍒", name: "Cherry", weight: 10, pay: [0, 5, 10, 30, 100] },
+  { id: "A", glyph: "A", name: "Ace", weight: 14, pay: [0, 0, 5, 20, 60] },
+  { id: "K", glyph: "K", name: "King", weight: 16, pay: [0, 0, 4, 15, 40] },
+  { id: "Q", glyph: "Q", name: "Queen", weight: 18, pay: [0, 0, 3, 10, 30] },
+];
+const PAYLINES = [
+  [1, 1, 1, 1, 1], [0, 0, 0, 0, 0], [2, 2, 2, 2, 2],
+  [0, 1, 2, 1, 0], [2, 1, 0, 1, 2],
+  [0, 0, 1, 2, 2], [2, 2, 1, 0, 0],
+  [1, 0, 0, 0, 1], [1, 2, 2, 2, 1],
+];
+const totalWeight = SYMBOLS.reduce((a, s) => a + s.weight, 0);
+const randSym = () => {
+  let r = Math.random() * totalWeight;
+  for (const s of SYMBOLS) { r -= s.weight; if (r <= 0) return s; }
+  return SYMBOLS[SYMBOLS.length - 1];
+};
+const randReel = () => [randSym(), randSym(), randSym()];
+
+function evaluateSlots(grid, lineBet) {
+  // grid[col][row]
+  const wins = [];
+  PAYLINES.forEach((line, li) => {
+    const syms = line.map((row, col) => grid[col][row]);
+    let base = null;
+    for (const s of syms) { if (!s.wild && !s.scatter) { base = s; break; } }
+    if (!base) base = syms[0].wild ? syms[0] : null;
+    if (!base || base.scatter) return;
+    let count = 0;
+    for (const s of syms) { if (s.id === base.id || s.wild) count++; else break; }
+    const mult = base.pay[count - 1] || 0;
+    if (mult > 0) wins.push({ line: li, count, amount: mult * lineBet, symbol: base });
+  });
+  const scatters = grid.flat().filter((s) => s.scatter).length;
+  return { wins, scatters };
+}
+
+function Slots({ wallet, chip, setBusy }) {
+  const [grid, setGrid] = useState(() => Array.from({ length: 5 }, randReel));
+  const [spinning, setSpinning] = useState(false);
+  const [stopped, setStopped] = useState([true, true, true, true, true]);
+  const [winLines, setWinLines] = useState([]);
+  const [freeSpins, setFreeSpins] = useState(0);
+  const [msg, setMsg] = useState("Nine paylines. Three ⭐ scatters award 10 free spins.");
+  const [lastWin, setLastWin] = useState(0);
+  const [showPay, setShowPay] = useState(false);
+  const intervals = useRef([]);
+  const freeBetRef = useRef(chip);
+
+  useEffect(() => setBusy(spinning), [spinning, setBusy]);
+  useEffect(() => () => intervals.current.forEach(clearInterval), []);
+
+  const spin = () => {
+    if (spinning) return;
+    const isFree = freeSpins > 0;
+    const bet = isFree ? freeBetRef.current : chip;
+    if (!isFree) {
+      if (wallet.balance < bet) return;
+      wallet.stake(bet);
+      freeBetRef.current = bet;
+    } else setFreeSpins((f) => f - 1);
+    setSpinning(true);
+    setWinLines([]);
+    setLastWin(0);
+    setMsg(isFree ? `Free spin · ${freeSpins - 1} remaining` : "Spinning…");
+    const final = Array.from({ length: 5 }, randReel);
+    setStopped([false, false, false, false, false]);
+    intervals.current = Array.from({ length: 5 }, (_, col) =>
+      setInterval(() => {
+        setGrid((g) => { const n = g.map((r) => [...r]); n[col] = randReel(); return n; });
+        if (col === 0) SFX.reel();
+      }, 70)
+    );
+    final.forEach((reel, col) => {
+      setTimeout(() => {
+        clearInterval(intervals.current[col]);
+        SFX.tick();
+        setGrid((g) => { const n = g.map((r) => [...r]); n[col] = reel; return n; });
+        setStopped((s) => { const n = [...s]; n[col] = true; return n; });
+        if (col === 4) finish(final, bet, isFree);
+      }, 900 + col * 350);
+    });
+  };
+
+  const finish = (final, bet, isFree) => {
+    const lineBet = bet / PAYLINES.length;
+    const { wins, scatters } = evaluateSlots(final, lineBet);
+    const payout = wins.reduce((a, w) => a + w.amount, 0);
+    wallet.resolve("Slots", isFree ? 0 : bet, payout);
+    setWinLines(wins.map((w) => w.line));
+    setLastWin(payout);
+    let m = payout > 0 ? `Win ${fmt(payout)} on ${wins.length} line${wins.length > 1 ? "s" : ""}` : "No line hit";
+    if (scatters >= 3) { setFreeSpins((f) => f + 10); m += " · 10 free spins awarded!"; SFX.bigWin(); }
+    else if (payout >= bet * 5) SFX.bigWin(); else if (payout > 0) SFX.win(); else SFX.lose();
+    setMsg(m);
+    setSpinning(false);
+  };
+
+  const rowInWin = (col, row) => winLines.some((li) => PAYLINES[li][col] === row);
+
+  return (
+    <div className="space-y-4">
+      <div className="rounded-3xl p-4 sm:p-6 bg-gradient-to-b from-slate-900 via-[#0b1f1a] to-slate-950 border-4 border-yellow-600/60 shadow-[0_0_60px_rgba(234,179,8,0.15)]">
+        <div className="flex items-center justify-between mb-3">
+          <div className="font-serif text-xl sm:text-2xl text-yellow-300 tracking-widest">GILDED REELS</div>
+          <div className="flex items-center gap-3 text-xs">
+            {freeSpins > 0 && <span className="px-2 py-1 rounded bg-yellow-400 text-slate-900 font-bold animate-pulse">FREE SPINS {freeSpins}</span>}
+            <button type="button" onClick={() => setShowPay((s) => !s)} className="text-amber-100 underline underline-offset-2">Paytable</button>
+          </div>
+        </div>
+        <div className="grid grid-cols-5 gap-1.5 sm:gap-2">
+          {grid.map((reel, col) => (
+            <div key={col} className={`rounded-xl bg-gradient-to-b from-slate-100 via-white to-slate-200 p-1 flex flex-col gap-1 ${!stopped[col] ? "blur-[1px]" : ""}`}>
+              {reel.map((s, row) => (
+                <div
+                  key={row}
+                  className={`aspect-square rounded-lg flex items-center justify-center text-2xl sm:text-4xl font-black font-serif border transition
+                    ${rowInWin(col, row) ? "bg-yellow-300 border-amber-600 scale-105 shadow-[0_0_20px_#fde047]" : "bg-white border-slate-300"}
+                    ${s.wild ? "text-cyan-600" : s.scatter ? "text-amber-500" : /[AKQ]/.test(s.id) ? "text-slate-700" : ""}`}
+                >
+                  {s.glyph}
+                </div>
+              ))}
+            </div>
+          ))}
+        </div>
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="text-sm text-white">{msg}</div>
+          <div className="flex items-center gap-3">
+            <div className="text-xs text-amber-50">Last win <b className="font-mono text-yellow-300 text-base">{fmt(lastWin)}</b></div>
+            <GoldButton onClick={spin} disabled={spinning || (freeSpins === 0 && wallet.balance < chip)} className="px-6 py-3 text-base">
+              {freeSpins > 0 ? "Free spin" : `Spin · ${chip}`}
+            </GoldButton>
+          </div>
+        </div>
+      </div>
+      {showPay && (
+        <Glass className="p-4">
+          <div className="text-xs uppercase tracking-widest text-amber-200 mb-2">Paytable · multiplier × line bet (bet ÷ 9)</div>
+          <div className="grid sm:grid-cols-3 gap-2 text-sm">
+            {SYMBOLS.map((s) => (
+              <div key={s.id} className="flex items-center gap-2 text-white">
+                <span className="text-xl w-8 text-center">{s.glyph}</span>
+                <span className="w-16 text-amber-100">{s.name}</span>
+                <span className="font-mono text-xs">{s.scatter ? "3+ anywhere → free spins" : s.pay.map((p, i) => (p ? `${i + 1}×${p}` : null)).filter(Boolean).join("  ")}</span>
+              </div>
+            ))}
+          </div>
+        </Glass>
+      )}
+    </div>
+  );
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   CRAPS
+   ═══════════════════════════════════════════════════════════════ */
+const PLACE_ODDS = { 4: 9 / 5, 5: 7 / 5, 6: 7 / 6, 8: 7 / 6, 9: 7 / 5, 10: 9 / 5 };
+const FIELD_PAY = (t) => (t === 2 ? 2 : t === 12 ? 3 : [3, 4, 9, 10, 11].includes(t) ? 1 : 0);
+
+function Die({ v, rolling }) {
+  const pips = { 1: [4], 2: [0, 8], 3: [0, 4, 8], 4: [0, 2, 6, 8], 5: [0, 2, 4, 6, 8], 6: [0, 2, 3, 5, 6, 8] };
+  return (
+    <div className={`w-14 h-14 rounded-xl bg-gradient-to-br from-white to-slate-200 border border-slate-300 shadow-xl grid grid-cols-3 grid-rows-3 p-2 gap-0.5 ${rolling ? "animate-[tumble_.15s_linear_infinite]" : ""}`}>
+      {Array.from({ length: 9 }, (_, i) => (
+        <div key={i} className="flex items-center justify-center">{pips[v].includes(i) && <div className="w-2.5 h-2.5 rounded-full bg-red-700" />}</div>
+      ))}
+    </div>
+  );
+}
+
+function Craps({ wallet, chip, setBusy }) {
+  const [point, setPoint] = useState(null);
+  const [dice, setDice] = useState([3, 4]);
+  const [rolling, setRolling] = useState(false);
+  const [bets, setBets] = useState({ pass: 0, dontPass: 0, come: 0, field: 0, place: {}, comePoints: {} });
+  const [msg, setMsg] = useState("Come-out roll. Pass Line wins on 7 or 11.");
+  const [log, setLog] = useState([]);
+  const onTable = bets.pass + bets.dontPass + bets.come + bets.field +
+    Object.values(bets.place).reduce((a, b) => a + b, 0) + Object.values(bets.comePoints).reduce((a, b) => a + b, 0);
+
+  useEffect(() => setBusy(rolling), [rolling, setBusy]);
+
+  const add = (key, sub) => {
+    if (rolling || wallet.balance < chip) return;
+    if (key === "pass" && point !== null) return;
+    if (key === "dontPass" && point !== null) return;
+    if (key === "come" && point === null) return;
+    SFX.chip();
+    wallet.stake(chip);
+    setBets((b) => {
+      const n = { ...b, place: { ...b.place }, comePoints: { ...b.comePoints } };
+      if (key === "place") n.place[sub] = (n.place[sub] || 0) + chip;
+      else n[key] += chip;
+      return n;
+    });
+  };
+
+  const roll = () => {
+    if (rolling || onTable === 0) return;
+    setRolling(true);
+    SFX.dice();
+    const final = [1 + Math.floor(Math.random() * 6), 1 + Math.floor(Math.random() * 6)];
+    let n = 0;
+    const iv = setInterval(() => {
+      setDice([1 + Math.floor(Math.random() * 6), 1 + Math.floor(Math.random() * 6)]);
+      if (++n >= 8) { clearInterval(iv); setDice(final); resolve(final[0] + final[1]); }
+    }, 90);
+  };
+
+  const resolve = (t) => {
+    const b = { ...bets, place: { ...bets.place }, comePoints: { ...bets.comePoints } };
+    let wager = 0, payout = 0;
+    const notes = [];
+    const win = (amt, mult, label) => { wager += amt; payout += amt * (1 + mult); notes.push(`${label} +${fmt(amt * mult)}`); };
+    const lose = (amt, label) => { wager += amt; notes.push(`${label} −${fmt(amt)}`); };
+
+    // Field — one-roll
+    if (b.field) { const m = FIELD_PAY(t); if (m) win(b.field, m, "Field"); else lose(b.field, "Field"); b.field = 0; }
+
+    let newPoint = point;
+    if (point === null) {
+      // come-out
+      if (t === 7 || t === 11) {
+        if (b.pass) { win(b.pass, 1, "Pass"); b.pass = 0; }
+        if (b.dontPass) { lose(b.dontPass, "Don't Pass"); b.dontPass = 0; }
+        notes.unshift(`Natural ${t}`);
+      } else if (t === 2 || t === 3 || t === 12) {
+        if (b.pass) { lose(b.pass, "Pass"); b.pass = 0; }
+        if (b.dontPass) {
+          if (t === 12) { notes.push("Don't Pass pushes on 12"); }
+          else { win(b.dontPass, 1, "Don't Pass"); b.dontPass = 0; }
+        }
+        notes.unshift(`Craps ${t}`);
+      } else {
+        newPoint = t;
+        notes.unshift(`Point set: ${t}`);
+      }
+    } else {
+      // point phase
+      if (t === point) {
+        if (b.pass) { win(b.pass, 1, "Pass"); b.pass = 0; }
+        if (b.dontPass) { lose(b.dontPass, "Don't Pass"); b.dontPass = 0; }
+        newPoint = null;
+        notes.unshift(`Point ${t} made!`);
+      } else if (t === 7) {
+        if (b.pass) { lose(b.pass, "Pass"); b.pass = 0; }
+        if (b.dontPass) { win(b.dontPass, 1, "Don't Pass"); b.dontPass = 0; }
+        for (const [k, v] of Object.entries(b.place)) if (v) lose(v, `Place ${k}`);
+        b.place = {};
+        for (const [k, v] of Object.entries(b.comePoints)) if (v) lose(v, `Come ${k}`);
+        b.comePoints = {};
+        newPoint = null;
+        notes.unshift("Seven out");
+      } else {
+        if (b.place[t]) win(b.place[t], PLACE_ODDS[t], `Place ${t}`), (b.place[t] = 0);
+        if (b.comePoints[t]) { win(b.comePoints[t], 1, `Come ${t}`); b.comePoints[t] = 0; }
+      }
+      // Come bet resolves like its own come-out
+      if (b.come) {
+        if (t === 7 || t === 11) { win(b.come, 1, "Come"); }
+        else if (t === 2 || t === 3 || t === 12) { lose(b.come, "Come"); }
+        else { b.comePoints[t] = (b.comePoints[t] || 0) + b.come; notes.push(`Come bet moves to ${t}`); }
+        b.come = 0;
+      }
+    }
+    // Place bets are off on come-out by convention: they stay untouched above when point===null
+    setBets(b);
+    setPoint(newPoint);
+    wallet.resolve("Craps", wager, payout);
+    const net = payout - wager;
+    if (wager > 0) { if (net > 0) (net >= wager ? SFX.bigWin : SFX.win)(); else if (net < 0) SFX.lose(); else SFX.push(); }
+    setMsg(`Rolled ${t}. ${notes.join(" · ")}`);
+    setLog((l) => [t, ...l].slice(0, 10));
+    setRolling(false);
+  };
+
+  const clearAll = () => {
+    if (rolling) return;
+    wallet.refund(onTable);
+    setBets({ pass: 0, dontPass: 0, come: 0, field: 0, place: {}, comePoints: {} });
+  };
+
+  const Spot = ({ label, amt, onClick, cls = "", disabled }) => (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      className={`relative rounded-lg border-2 border-yellow-400/60 px-2 py-3 text-xs sm:text-sm font-bold uppercase tracking-wider text-yellow-50 transition hover:bg-white/10 focus:outline-none focus-visible:ring-2 focus-visible:ring-yellow-300 ${disabled ? "opacity-40" : ""} ${cls}`}
+    >
+      {label}
+      {amt > 0 && <span className="absolute -top-2 -right-2 w-7 h-7 rounded-full bg-gradient-to-br from-yellow-200 to-amber-500 text-slate-900 text-[10px] font-black flex items-center justify-center border border-dashed border-amber-800 shadow">{amt}</span>}
+    </button>
+  );
+
+  return (
+    <div className="space-y-4">
+      <div className="rounded-3xl p-4 sm:p-6 bg-[radial-gradient(ellipse_at_center,#0b6b4f,#064e3b_60%,#03302a)] border-4 border-yellow-600/50">
+        <div className="flex items-center justify-between mb-4">
+          <div className="flex items-center gap-3">
+            <div className={`w-14 h-14 rounded-full flex items-center justify-center font-black text-sm border-4 shadow-lg transition ${point ? "bg-white text-slate-900 border-yellow-400" : "bg-slate-900 text-slate-400 border-slate-600"}`}>
+              {point ? `ON ${point}` : "OFF"}
+            </div>
+            <div className="text-amber-50 text-xs uppercase tracking-widest">{point ? "Point phase" : "Come-out roll"}</div>
+          </div>
+          <div className="flex gap-3"><Die v={dice[0]} rolling={rolling} /><Die v={dice[1]} rolling={rolling} /></div>
+        </div>
+
+        <div className="grid grid-cols-6 gap-2 mb-2">
+          {[4, 5, 6, 8, 9, 10].map((n) => (
+            <Spot key={n} label={n === 6 ? "SIX" : n === 9 ? "NINE" : n} amt={bets.place[n] || 0} onClick={() => add("place", n)}
+              cls={`${point === n ? "bg-yellow-400/20 ring-2 ring-yellow-300" : "bg-emerald-950/70"}`} />
+          ))}
+        </div>
+        {Object.keys(bets.comePoints).length > 0 && (
+          <div className="grid grid-cols-6 gap-2 mb-2 text-[10px] text-amber-100 text-center">
+            {[4, 5, 6, 8, 9, 10].map((n) => <div key={n}>{bets.comePoints[n] ? `Come ${bets.comePoints[n]}` : ""}</div>)}
+          </div>
+        )}
+        <div className="grid grid-cols-2 gap-2 mb-2">
+          <Spot label="Come" amt={bets.come} onClick={() => add("come")} disabled={point === null} cls="bg-emerald-950/70" />
+          <Spot label="Field · 2,3,4,9,10,11,12" amt={bets.field} onClick={() => add("field")} cls="bg-emerald-950/70" />
+        </div>
+        <div className="grid grid-cols-[1fr_2fr] gap-2">
+          <Spot label="Don't Pass" amt={bets.dontPass} onClick={() => add("dontPass")} disabled={point !== null} cls="bg-slate-900/50" />
+          <Spot label="Pass Line" amt={bets.pass} onClick={() => add("pass")} disabled={point !== null} cls="bg-yellow-500/10" />
+        </div>
+        <div className="mt-4 text-sm text-yellow-100 min-h-[1.5rem]">{msg}</div>
+        <div className="mt-2 flex gap-1 flex-wrap">
+          {log.map((t, i) => <span key={i} className={`w-7 h-7 rounded text-xs font-bold flex items-center justify-center ${t === 7 ? "bg-red-700 text-white" : "bg-white/10 text-yellow-100"}`}>{t}</span>)}
+        </div>
+      </div>
+      <Glass className="p-4 flex flex-wrap items-center justify-between gap-3">
+        <span className="text-xs text-amber-50">On table: <b className="font-mono text-yellow-300">{fmt(onTable)}</b></span>
+        <div className="flex gap-2">
+          <GoldButton variant="dark" onClick={clearAll} disabled={rolling || onTable === 0}>Take down all</GoldButton>
+          <GoldButton onClick={roll} disabled={rolling || onTable === 0}><Dices size={14} className="inline mr-1" />Roll</GoldButton>
+        </div>
+      </Glass>
+    </div>
+  );
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   APP SHELL — wallet, lobby, navigation
+   ═══════════════════════════════════════════════════════════════ */
+const GAMES = [
+  { id: "lobby", label: "Lobby", icon: Coins },
+  { id: "blackjack", label: "Blackjack", icon: Spade },
+  { id: "roulette", label: "Roulette", icon: CircleDot },
+  { id: "slots", label: "Slots", icon: Cherry },
+  { id: "craps", label: "Craps", icon: Dices },
+];
+
+export default function GildedFeltCasino() {
+  const [balance, setBalance] = useState(1000);
+  const [chip, setChip] = useState(25);
+  const [tab, setTab] = useState("lobby");
+  const [history, setHistory] = useState([]);
+  const [floats, setFloats] = useState([]);
+  const [busy, setBusy] = useState(false);
+  const [toast, setToast] = useState(null);
+  const [muted, setMuted] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
+  const balanceRef = useRef(balance);
+  balanceRef.current = balance;
+
+  useEffect(() => { audioEnabled = !muted; }, [muted]);
+
+  const pushFloat = (delta) => {
+    const id = Date.now() + Math.random();
+    setFloats((f) => [...f, { id, delta }]);
+    setTimeout(() => setFloats((f) => f.filter((x) => x.id !== id)), 1400);
+  };
+
+  const wallet = useMemo(() => ({
+    get balance() { return balanceRef.current; },
+    stake(amt) { setBalance((b) => b - amt); },
+    refund(amt) { setBalance((b) => b + amt); },
+    resolve(game, wager, payout) {
+      setBalance((b) => b + payout);
+      const net = payout - wager;
+      if (net !== 0) pushFloat(net);
+      setHistory((h) => [{ game, time: now(), wager, payout, net }, ...h].slice(0, 200));
+    },
+  }), []);
+  // balance getter reads ref so games see fresh values without re-creating wallet
+  const walletWithBalance = { ...wallet, balance };
+
+  const deposit = () => { SFX.chip(); setBalance((b) => b + 1000); pushFloat(1000); };
+
+  const stats = useMemo(() => {
+    const gambled = history.reduce((a, h) => a + h.wager, 0);
+    const biggest = history.reduce((a, h) => Math.max(a, h.net), 0);
+    const net = history.reduce((a, h) => a + h.net, 0);
+    return { gambled, biggest, net, hands: history.length };
+  }, [history]);
+
+  const go = (id) => {
+    if (id === tab) return;
+    if (busy) {
+      SFX.lose();
+      setToast("Finish the current round before leaving the table.");
+      setTimeout(() => setToast(null), 2200);
+      return;
+    }
+    setTab(id);
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-950 text-amber-50 font-sans relative overflow-x-hidden"
+      style={{ backgroundImage: "radial-gradient(ellipse at 50% -10%, rgba(6,78,59,0.25), transparent 45%)" }}>
+      <style>{`
+        @keyframes dealIn { from { opacity:0; transform: translateY(-24px) rotate(-6deg);} to { opacity:1; transform:none;} }
+        @keyframes floatUp { 0%{opacity:0; transform:translateY(8px)} 20%{opacity:1} 100%{opacity:0; transform:translateY(-44px)} }
+        @keyframes tumble { 0%{transform:rotate(0) scale(1)} 50%{transform:rotate(12deg) scale(1.08)} 100%{transform:rotate(-8deg) scale(1)} }
+        @media (prefers-reduced-motion: reduce) { * { animation-duration: .01ms !important; transition-duration: .01ms !important; } }
+      `}</style>
+
+      {/* Header */}
+      <header className="sticky top-0 z-30 border-b border-yellow-500/20 bg-[#020617]/95 backdrop-blur-lg">
+        <div className="max-w-6xl mx-auto px-3 sm:px-6 py-3 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 min-w-0">
+            <Sparkles className="text-yellow-400 flex-shrink-0" size={20} />
+            <div className="font-serif tracking-[0.25em] text-sm sm:text-lg text-yellow-300 truncate">THE GILDED FELT</div>
+          </div>
+          <div className="flex items-center gap-2 sm:gap-3">
+            <div className="relative px-3 py-1.5 rounded-xl border border-yellow-500/30 bg-white/5 flex items-center gap-2">
+              <Wallet size={16} className="text-yellow-400" />
+              <span className="font-mono font-bold text-yellow-200 text-sm sm:text-base tabular-nums">{fmt(balance)}</span>
+              {floats.map((f) => (
+                <span key={f.id} className={`absolute right-2 -top-2 font-mono font-black text-sm pointer-events-none ${f.delta > 0 ? "text-emerald-400" : "text-red-400"}`}
+                  style={{ animation: "floatUp 1.4s ease-out forwards" }}>{f.delta > 0 ? "+" : ""}{fmt(f.delta)}</span>
+              ))}
+            </div>
+            <button type="button" onClick={deposit} className="p-2 rounded-lg bg-yellow-500 text-slate-950 hover:bg-yellow-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-yellow-200" title="Buy in +1,000" aria-label="Buy in 1000 chips"><Plus size={16} /></button>
+            <button type="button" onClick={() => setShowHistory(true)} className="p-2 rounded-lg bg-white/5 border border-yellow-500/20 hover:bg-white/10" aria-label="Transaction history"><History size={16} /></button>
+            <button type="button" onClick={() => setMuted((m) => !m)} className="p-2 rounded-lg bg-white/5 border border-yellow-500/20 hover:bg-white/10" aria-label={muted ? "Unmute" : "Mute"}>{muted ? <VolumeX size={16} /> : <Volume2 size={16} />}</button>
+          </div>
+        </div>
+        <nav className="max-w-6xl mx-auto px-3 sm:px-6 pb-2 flex gap-1 overflow-x-auto">
+          {GAMES.map((g) => {
+            const Icon = g.icon;
+            const isActive = tab === g.id;
+            return (
+              <button key={g.id} type="button" onClick={() => go(g.id)}
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs sm:text-sm whitespace-nowrap transition border focus:outline-none focus-visible:ring-2 focus-visible:ring-yellow-300
+                  ${isActive ? "bg-yellow-400 text-slate-950 border-yellow-300 font-semibold" : "border-transparent text-amber-50 hover:bg-white/5"}`}>
+                <Icon size={14} />{g.label}{busy && !isActive && <Lock size={10} className="opacity-60" />}
+              </button>
+            );
+          })}
+        </nav>
+      </header>
+
+      {toast && (
+        <div className="fixed top-24 left-1/2 -translate-x-1/2 z-40 px-4 py-2 rounded-lg bg-red-900/90 border border-red-400/50 text-sm shadow-xl">{toast}</div>
+      )}
+
+      <main className="max-w-6xl mx-auto px-3 sm:px-6 py-4 sm:py-6 space-y-4">
+        {tab !== "lobby" && (
+          <Glass className="p-3 flex flex-wrap items-center gap-3">
+            <span className="text-[10px] uppercase tracking-widest text-amber-200 w-full sm:w-auto">Chip in hand</span>
+            {CHIPS.map((c) => <Chip key={c} value={c} size="sm" active={chip === c} onClick={() => { SFX.chip(); setChip(c); }} disabled={c > balance} />)}
+          </Glass>
+        )}
+
+        {tab === "lobby" && (
+          <div className="space-y-6">
+            <div className="rounded-3xl p-6 sm:p-10 border border-yellow-500/30 bg-slate-950 relative overflow-hidden">
+              
+              <div className="text-[10px] tracking-[0.4em] uppercase text-yellow-300">Private gaming floor</div>
+              <h1 className="font-serif text-3xl sm:text-5xl text-yellow-100 mt-2 leading-tight">Take a seat.<br /><span className="text-yellow-400">The house is open.</span></h1>
+              <p className="mt-3 text-sm text-amber-50 max-w-lg">Four tables, one bankroll. Chips carry between games; every wager is logged in your ledger.</p>
+              <div className="mt-6 grid grid-cols-2 sm:grid-cols-4 gap-3">
+                {[
+                  { l: "Total gambled", v: fmt(stats.gambled), i: Coins },
+                  { l: "Biggest win", v: fmt(stats.biggest), i: Trophy },
+                  { l: "Net return", v: `${stats.net >= 0 ? "+" : ""}${fmt(stats.net)}`, i: TrendingUp, c: stats.net > 0 ? "text-emerald-400" : stats.net < 0 ? "text-red-400" : "" },
+                  { l: "Rounds played", v: stats.hands, i: History },
+                ].map((s) => (
+                  <div key={s.l} className="rounded-xl p-3 bg-slate-950/70 border border-yellow-500/30">
+                    <div className="flex items-center gap-1 text-[10px] uppercase tracking-widest text-amber-200"><s.i size={12} />{s.l}</div>
+                    <div className={`font-mono text-lg sm:text-2xl font-bold mt-1 tabular-nums ${s.c || "text-yellow-100"}`}>{s.v}</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+            <div className="grid sm:grid-cols-2 gap-4">
+              {GAMES.filter((g) => g.id !== "lobby").map((g) => {
+                const Icon = g.icon;
+                const blurb = {
+                  blackjack: "Six-deck shoe. Double, split, and beat the dealer to 21. Naturals pay 3:2.",
+                  roulette: "Single-zero European wheel. Inside and outside bets, straight-ups pay 35:1.",
+                  slots: "Five reels, nine paylines, wilds and scatter-triggered free spins.",
+                  craps: "Pass, Don't Pass, Come, Field, and Place bets across come-out and point phases.",
+                }[g.id];
+                return (
+                  <button key={g.id} type="button" onClick={() => go(g.id)}
+                    className="group text-left rounded-2xl p-5 border border-yellow-500/20 bg-slate-900/80 hover:bg-[#064e3b]/70 hover:border-yellow-400/50 transition focus:outline-none focus-visible:ring-2 focus-visible:ring-yellow-300">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-3">
+                        <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-yellow-300 to-amber-600 text-slate-950 flex items-center justify-center shadow"><Icon size={22} /></div>
+                        <div className="font-serif text-xl tracking-wide text-yellow-100">{g.label}</div>
+                      </div>
+                      <ChevronRight className="text-yellow-400 group-hover:translate-x-1 transition" />
+                    </div>
+                    <p className="mt-3 text-sm text-amber-50">{blurb}</p>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {tab === "blackjack" && <Blackjack wallet={walletWithBalance} chip={chip} setBusy={setBusy} />}
+        {tab === "roulette" && <Roulette wallet={walletWithBalance} chip={chip} setBusy={setBusy} />}
+        {tab === "slots" && <Slots wallet={walletWithBalance} chip={chip} setBusy={setBusy} />}
+        {tab === "craps" && <Craps wallet={walletWithBalance} chip={chip} setBusy={setBusy} />}
+      </main>
+
+      {/* History drawer */}
+      {showHistory && (
+        <div className="fixed inset-0 z-50 flex justify-end bg-black/60" onClick={() => setShowHistory(false)}>
+          <div className="w-full max-w-md h-full bg-[#020617] border-l border-yellow-500/30 p-4 overflow-y-auto" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between mb-4">
+              <div className="font-serif text-xl text-yellow-300 tracking-wider">Ledger</div>
+              <button type="button" onClick={() => setShowHistory(false)} className="p-2 rounded-lg hover:bg-white/10" aria-label="Close"><X size={18} /></button>
+            </div>
+            {history.length === 0 ? (
+              <div className="text-sm text-amber-50">No wagers yet. Pick a table and place a chip.</div>
+            ) : (
+              <table className="w-full text-xs">
+                <thead className="text-amber-200 uppercase tracking-widest text-[10px]">
+                  <tr><th className="text-left py-1">Game</th><th className="text-left">Time</th><th className="text-right">Wager</th><th className="text-right">Payout</th><th className="text-right">Net</th></tr>
+                </thead>
+                <tbody className="font-mono tabular-nums">
+                  {history.map((h, i) => (
+                    <tr key={i} className="border-t border-white/5">
+                      <td className="py-1.5 font-sans">{h.game}</td><td className="text-amber-50">{h.time}</td>
+                      <td className="text-right">{fmt(h.wager)}</td><td className="text-right">{fmt(h.payout)}</td>
+                      <td className={`text-right font-bold ${h.net > 0 ? "text-emerald-400" : h.net < 0 ? "text-red-400" : "text-slate-300"}`}>{h.net > 0 ? "+" : ""}{fmt(h.net)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
