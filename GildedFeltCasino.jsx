@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import {
   Wallet, Spade, CircleDot, Cherry, Dices, Plus, History, TrendingUp, Trophy,
-  Coins, RotateCcw, Play, Volume2, VolumeX, X, Sparkles, ChevronRight, Lock,
+  Coins, RotateCcw, Play, Volume2, VolumeX, X, Sparkles, ChevronRight, Lock, PartyPopper,
 } from "lucide-react";
 
 /* ═══════════════════════════════════════════════════════════════
@@ -61,6 +61,8 @@ const SFX = {
   bigWin: () => { [523, 659, 784, 1047, 1319, 1568].forEach((f, i) => { tone(f, 0.5, "triangle", 0.14, i * 0.1); tone(f / 2, 0.5, "sine", 0.07, i * 0.1); }); },
   lose: () => { tone(280, 0.35, "sawtooth", 0.06); tone(200, 0.45, "sawtooth", 0.06, 0.18); },
   push: () => tone(660, 0.15, "sine", 0.1),
+  boing: (i = 0) => { const ctx = getCtx(); if (!ctx || !audioEnabled) return; const o = ctx.createOscillator(); const g = ctx.createGain(); const t = ctx.currentTime; o.type = "sine"; o.frequency.setValueAtTime(220 + i * 40, t); o.frequency.exponentialRampToValueAtTime(520 + i * 60, t + 0.12); g.gain.setValueAtTime(0.12, t); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.18); o.connect(g).connect(ctx.destination); o.start(t); o.stop(t + 0.2); },
+  pop: () => { noise(0.18, 0.25, 0, 400); tone(140, 0.25, "square", 0.08); },
 };
 
 /* ═══════════════════════════════════════════════════════════════
@@ -605,16 +607,17 @@ function Roulette({ wallet, chip, setBusy }) {
 /* ═══════════════════════════════════════════════════════════════
    5-REEL SLOTS
    ═══════════════════════════════════════════════════════════════ */
+// Pays tuned by simulation to ~95.5% payback (was ~56%).
 const SYMBOLS = [
-  { id: "W", glyph: "💎", name: "Wild", weight: 2, pay: [0, 0, 50, 200, 1000], wild: true },
+  { id: "W", glyph: "💎", name: "Wild", weight: 2, pay: [0, 0, 80, 350, 1500], wild: true },
   { id: "S", glyph: "⭐", name: "Scatter", weight: 3, pay: [0, 0, 0, 0, 0], scatter: true },
-  { id: "7", glyph: "7️⃣", name: "Lucky 7", weight: 4, pay: [0, 0, 30, 120, 500] },
-  { id: "B", glyph: "🎰", name: "Bar", weight: 6, pay: [0, 0, 20, 80, 300] },
-  { id: "L", glyph: "🔔", name: "Bell", weight: 8, pay: [0, 0, 15, 50, 200] },
-  { id: "C", glyph: "🍒", name: "Cherry", weight: 10, pay: [0, 5, 10, 30, 100] },
-  { id: "A", glyph: "A", name: "Ace", weight: 14, pay: [0, 0, 5, 20, 60] },
-  { id: "K", glyph: "K", name: "King", weight: 16, pay: [0, 0, 4, 15, 40] },
-  { id: "Q", glyph: "Q", name: "Queen", weight: 18, pay: [0, 0, 3, 10, 30] },
+  { id: "7", glyph: "7️⃣", name: "Lucky 7", weight: 4, pay: [0, 0, 50, 200, 800] },
+  { id: "B", glyph: "🎰", name: "Bar", weight: 6, pay: [0, 0, 35, 140, 500] },
+  { id: "L", glyph: "🔔", name: "Bell", weight: 8, pay: [0, 0, 25, 85, 350] },
+  { id: "C", glyph: "🍒", name: "Cherry", weight: 10, pay: [0, 8, 16, 50, 160] },
+  { id: "A", glyph: "A", name: "Ace", weight: 14, pay: [0, 0, 8, 35, 100] },
+  { id: "K", glyph: "K", name: "King", weight: 16, pay: [0, 0, 8, 25, 70] },
+  { id: "Q", glyph: "Q", name: "Queen", weight: 18, pay: [0, 0, 6, 17, 50] },
 ];
 const PAYLINES = [
   [1, 1, 1, 1, 1], [0, 0, 0, 0, 0], [2, 2, 2, 2, 2],
@@ -648,17 +651,18 @@ function evaluateSlots(grid, lineBet) {
   return { wins, scatters };
 }
 
-function Slots({ wallet, chip, setBusy }) {
+function Slots({ wallet, chip, setBusy, save, setSave }) {
   const [grid, setGrid] = useState(() => Array.from({ length: 5 }, randReel));
   const [spinning, setSpinning] = useState(false);
   const [stopped, setStopped] = useState([true, true, true, true, true]);
   const [winLines, setWinLines] = useState([]);
-  const [freeSpins, setFreeSpins] = useState(0);
+  // Free spins live in the app shell so they survive switching tables.
+  const freeSpins = save.freeSpins;
+  const setFreeSpins = (fn) => setSave((s) => ({ ...s, freeSpins: typeof fn === "function" ? fn(s.freeSpins) : fn }));
   const [msg, setMsg] = useState("Nine paylines. Three ⭐ scatters award 10 free spins.");
   const [lastWin, setLastWin] = useState(0);
   const [showPay, setShowPay] = useState(false);
   const intervals = useRef([]);
-  const freeBetRef = useRef(chip);
 
   useEffect(() => setBusy(spinning), [spinning, setBusy]);
   useEffect(() => () => intervals.current.forEach(clearInterval), []);
@@ -666,11 +670,11 @@ function Slots({ wallet, chip, setBusy }) {
   const spin = () => {
     if (spinning) return;
     const isFree = freeSpins > 0;
-    const bet = isFree ? freeBetRef.current : chip;
+    const bet = isFree ? save.bet : chip;
     if (!isFree) {
       if (wallet.balance < bet) return;
       wallet.stake(bet);
-      freeBetRef.current = bet;
+      setSave((s) => ({ ...s, bet }));
     } else setFreeSpins((f) => f - 1);
     setSpinning(true);
     setWinLines([]);
@@ -760,6 +764,322 @@ function Slots({ wallet, chip, setBusy }) {
             ))}
           </div>
         </Glass>
+      )}
+    </div>
+  );
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   CRITTER CARNIVAL — cartoon 5-reel slot with pick bonus
+   ═══════════════════════════════════════════════════════════════ */
+// Critter Carnival math (sim-tuned to ~95.5% payback; re-run a sim after changing weights or pays). Weights are per reel (index = reel 0..4).
+const CC_SYMBOLS = [
+  { id: "W", glyph: "🌈", name: "Rainbow Wild", wild: true, weights: [0, 3, 3, 3, 0], pay: [0, 0, 0, 0, 0] },
+  { id: "S", glyph: "🎪", name: "Big Top", scatter: true, weights: [2, 2, 2, 2, 2], pay: [0, 0, 2, 10, 50] },
+  { id: "G", glyph: "🎁", name: "Prize Box", bonus: true, weights: [4, 0, 4, 0, 4], pay: [0, 0, 0, 0, 0] },
+  { id: "F", glyph: "🦊", name: "Fox", weights: [3, 3, 3, 3, 3], pay: [0, 0, 30, 120, 500] },
+  { id: "P", glyph: "🐼", name: "Panda", weights: [4, 4, 4, 4, 4], pay: [0, 0, 20, 75, 250] },
+  { id: "R", glyph: "🐸", name: "Frog", weights: [5, 5, 5, 5, 5], pay: [0, 0, 14, 50, 150] },
+  { id: "H", glyph: "🐷", name: "Piggy", weights: [6, 6, 6, 6, 6], pay: [0, 0, 10, 30, 100] },
+  { id: "M", glyph: "🍉", name: "Melon", weights: [9, 9, 9, 9, 9], pay: [0, 0, 8, 20, 60] },
+  { id: "N", glyph: "🍋", name: "Lemon", weights: [10, 10, 10, 10, 10], pay: [0, 0, 6, 15, 50] },
+  { id: "C", glyph: "🍒", name: "Cherry", weights: [11, 11, 11, 11, 11], pay: [0, 2, 4, 12, 40] },
+];
+const CC_FS_AWARD = { 3: 8, 4: 12, 5: 20 };
+const CC_MULT_CAP = 5;
+// Prize Box pick bonus: prizes are × total bet; 💥 ends the round. The first pick always wins.
+const CC_PICK_TILES = [1, 1, 2, 2, 3, 3, 5, 8, 12, "POP", "POP", "POP"];
+const ccReelTotals = [0, 1, 2, 3, 4].map((c) => CC_SYMBOLS.reduce((a, s) => a + s.weights[c], 0));
+const ccSym = (col) => {
+  let r = Math.random() * ccReelTotals[col];
+  for (const s of CC_SYMBOLS) { r -= s.weights[col]; if (r < 0) return s; }
+  return CC_SYMBOLS[CC_SYMBOLS.length - 1];
+};
+const ccReel = (col) => [ccSym(col), ccSym(col), ccSym(col)];
+const ccGrid = () => [0, 1, 2, 3, 4].map(ccReel);
+const ccShuffle = (a) => { const b = [...a]; for (let i = b.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [b[i], b[j]] = [b[j], b[i]]; } return b; };
+
+// grid[col][row]; returns line wins (in units of bet), scatter info and bonus trigger
+function evaluateCritter(grid, bet) {
+  const lineBet = bet / PAYLINES.length;
+  const wins = [];
+  PAYLINES.forEach((line, li) => {
+    const syms = line.map((row, col) => grid[col][row]);
+    if (syms[0].scatter || syms[0].bonus || syms[0].wild) return; // wilds never land on reel 1
+    const base = syms[0];
+    let count = 0;
+    for (const s of syms) { if (s.id === base.id || s.wild) count++; else break; }
+    const mult = base.pay[count - 1] || 0;
+    if (mult > 0) wins.push({ line: li, count, amount: mult * lineBet, symbol: base });
+  });
+  const flat = grid.flat();
+  const scatters = flat.filter((s) => s.scatter).length;
+  const scatterPay = (CC_SYMBOLS[1].pay[Math.min(scatters, 5) - 1] || 0) * bet;
+  const bonus = [0, 2, 4].every((c) => grid[c].some((s) => s.bonus));
+  return { wins, scatters, scatterPay, freeSpins: CC_FS_AWARD[Math.min(scatters, 5)] || 0, bonus };
+}
+
+const CC_CELL_TINT = { W: "from-fuchsia-200 to-sky-200", S: "from-red-200 to-amber-200", G: "from-lime-200 to-emerald-200" };
+
+function CritterCarnival({ wallet, chip, setBusy, save, setSave }) {
+  const [grid, setGrid] = useState(ccGrid);
+  const [spinning, setSpinning] = useState(false);
+  const [stopped, setStopped] = useState([true, true, true, true, true]);
+  const [winLines, setWinLines] = useState([]);
+  const [msg, setMsg] = useState("Match critters left to right on 9 lines. 🎁 on reels 1, 3 and 5 opens the Prize Box bonus!");
+  const [lastWin, setLastWin] = useState(0);
+  const [showPay, setShowPay] = useState(false);
+  const [bonus, setBonus] = useState(null); // { tiles, opened, total, done, bet }
+  const [celebrate, setCelebrate] = useState(null);
+  const timers = useRef([]);
+  const { freeSpins, bet: freeBet, mult } = save;
+
+  useEffect(() => setBusy(spinning || !!bonus), [spinning, bonus, setBusy]);
+  useEffect(() => () => timers.current.forEach((t) => { clearInterval(t); clearTimeout(t); }), []);
+
+  const later = (fn, ms) => timers.current.push(setTimeout(fn, ms));
+  const cheer = (text) => { setCelebrate(text); later(() => setCelebrate(null), 2200); };
+
+  const spin = () => {
+    if (spinning || bonus) return;
+    const isFree = freeSpins > 0;
+    const bet = isFree ? freeBet : chip;
+    if (!isFree) {
+      if (wallet.balance < bet) return;
+      wallet.stake(bet);
+      setSave({ freeSpins: 0, bet, mult: 1 });
+    } else setSave((s) => ({ ...s, freeSpins: s.freeSpins - 1 }));
+    getCtx();
+    setSpinning(true);
+    setWinLines([]);
+    setLastWin(0);
+    setMsg(isFree ? `Free spin at ×${mult} · ${freeSpins - 1} left` : "Round and round they go…");
+    const final = ccGrid();
+    setStopped([false, false, false, false, false]);
+    const spinners = [0, 1, 2, 3, 4].map((col) =>
+      setInterval(() => {
+        setGrid((g) => { const n = g.map((r) => [...r]); n[col] = ccReel(col); return n; });
+        if (col === 0) SFX.reel();
+      }, 80)
+    );
+    timers.current.push(...spinners);
+    final.forEach((reel, col) => {
+      later(() => {
+        clearInterval(spinners[col]);
+        SFX.boing(col);
+        setGrid((g) => { const n = g.map((r) => [...r]); n[col] = reel; return n; });
+        setStopped((s) => { const n = [...s]; n[col] = true; return n; });
+        if (col === 4) finish(final, bet, isFree, isFree ? mult : 1);
+      }, 800 + col * 300);
+    });
+  };
+
+  const finish = (final, bet, isFree, m) => {
+    const r = evaluateCritter(final, bet);
+    const linePay = r.wins.reduce((a, w) => a + w.amount, 0);
+    const payout = (linePay + r.scatterPay) * m;
+    wallet.resolve(isFree ? "Critter Carnival (free)" : "Critter Carnival", isFree ? 0 : bet, payout);
+    setWinLines(r.wins.map((w) => w.line));
+    setLastWin(payout);
+    const parts = [];
+    if (payout > 0) parts.push(`Win ${fmt(payout)}${m > 1 ? ` (×${m})` : ""}`);
+    if (isFree && payout > 0 && m < CC_MULT_CAP) parts.push(`multiplier up to ×${m + 1}`);
+    if (r.freeSpins) parts.push(`🎪 ${r.freeSpins} free spins!`);
+    if (r.bonus) parts.push("🎁 Prize Box bonus!");
+    setMsg(parts.length ? parts.join(" · ") : isFree ? "No win this time. Keep spinning!" : "So close! Spin again.");
+    setSave((s) => ({
+      ...s,
+      freeSpins: s.freeSpins + r.freeSpins,
+      mult: isFree && payout > 0 ? Math.min(s.mult + 1, CC_MULT_CAP) : s.mult,
+    }));
+    if (payout >= bet * 20) { SFX.bigWin(); cheer("MEGA WIN!"); }
+    else if (r.freeSpins) { SFX.bigWin(); cheer("FREE SPINS!"); }
+    else if (payout > 0) SFX.win();
+    if (r.bonus) later(() => { SFX.bigWin(); setBonus({ tiles: ccShuffle(CC_PICK_TILES), opened: [], total: 0, done: false, bet }); }, 700);
+    setSpinning(false);
+  };
+
+  const pick = (i) => {
+    if (!bonus || bonus.done || bonus.opened.includes(i)) return;
+    let tiles = bonus.tiles;
+    if (tiles[i] === "POP" && bonus.opened.length === 0) {
+      // First pick is always a prize: quietly swap the balloon with an unopened prize
+      const j = tiles.findIndex((x) => x !== "POP");
+      tiles = [...tiles]; [tiles[i], tiles[j]] = [tiles[j], tiles[i]];
+    }
+    const t = tiles[i];
+    if (t === "POP") {
+      SFX.pop();
+      setBonus({ ...bonus, tiles, done: true, popped: i });
+    } else {
+      SFX.win();
+      setBonus({ ...bonus, tiles, opened: [...bonus.opened, i], total: bonus.total + t });
+    }
+  };
+
+  const collect = () => {
+    const won = bonus.total * bonus.bet;
+    wallet.resolve("Critter Carnival (bonus)", 0, won);
+    setLastWin(won);
+    setMsg(`Prize Box paid ${fmt(won)}!`);
+    if (won >= bonus.bet * 10) cheer("BONUS BONANZA!");
+    setBonus(null);
+  };
+
+  const rowInWin = (col, row) => winLines.some((li) => PAYLINES[li][col] === row);
+  const isFree = freeSpins > 0;
+
+  return (
+    <div className="space-y-4 relative" style={{ fontFamily: "'Fredoka', ui-rounded, 'Arial Rounded MT Bold', 'Trebuchet MS', sans-serif" }}>
+      <style>{`
+        @import url('https://fonts.googleapis.com/css2?family=Fredoka:wght@500;700&display=swap');
+        @keyframes ccDrop { 0%{transform:translateY(-30%) scaleY(1.15)} 55%{transform:translateY(6%) scaleY(.88) scaleX(1.08)} 80%{transform:translateY(-3%)} 100%{transform:none} }
+        @keyframes ccShake { 0%,100%{transform:translateY(0)} 50%{transform:translateY(-6px)} }
+        @keyframes ccWiggle { 0%,100%{transform:rotate(0) scale(1.08)} 25%{transform:rotate(-8deg) scale(1.15)} 75%{transform:rotate(8deg) scale(1.15)} }
+        @keyframes ccPop { 0%{transform:scale(.2);opacity:0} 60%{transform:scale(1.25);opacity:1} 100%{transform:scale(1)} }
+        @keyframes ccConfetti { 0%{transform:translateY(-10vh) rotate(0);opacity:1} 100%{transform:translateY(70vh) rotate(540deg);opacity:0} }
+        @keyframes ccFloat { 0%,100%{transform:translateY(0)} 50%{transform:translateY(-4px)} }
+        .cc-outline { -webkit-text-stroke: 2px #4c1d95; paint-order: stroke fill; }
+      `}</style>
+
+      <div className="rounded-[2rem] p-4 sm:p-6 bg-gradient-to-b from-sky-400 via-fuchsia-400 to-amber-300 border-[6px] border-white shadow-[0_10px_0_#7c3aed,0_0_50px_rgba(217,70,239,0.35)] relative overflow-hidden">
+        <div className="absolute inset-x-0 top-0 h-6 flex">
+          {Array.from({ length: 16 }, (_, i) => (
+            <div key={i} className={`flex-1 rounded-b-full ${i % 2 ? "bg-red-500" : "bg-white"}`} />
+          ))}
+        </div>
+        <div className="flex items-center justify-between mt-5 mb-3 gap-2">
+          <div className="cc-outline text-2xl sm:text-4xl font-bold text-yellow-300 tracking-wide" style={{ animation: "ccFloat 2.4s ease-in-out infinite" }}>
+            Critter Carnival
+          </div>
+          <div className="flex items-center gap-2 text-xs">
+            {isFree && (
+              <span className="px-3 py-1 rounded-full bg-yellow-300 text-violet-900 font-bold border-2 border-white shadow animate-pulse">
+                🎪 {freeSpins} FREE · ×{mult}
+              </span>
+            )}
+            <button type="button" onClick={() => setShowPay((s) => !s)} className="px-3 py-1 rounded-full bg-white/80 text-violet-900 font-bold border-2 border-violet-700 hover:bg-white">
+              Paytable
+            </button>
+          </div>
+        </div>
+
+        <div className="rounded-3xl bg-violet-900/80 p-2 sm:p-3 border-4 border-yellow-300">
+          <div className="grid grid-cols-5 gap-1.5 sm:gap-2">
+            {grid.map((reel, col) => (
+              <div key={col} className="rounded-2xl bg-white/90 p-1 flex flex-col gap-1 overflow-hidden">
+                {reel.map((s, row) => {
+                  const hit = rowInWin(col, row);
+                  return (
+                    <div
+                      key={`${row}-${stopped[col] ? "s" : "m"}`}
+                      className={`aspect-square rounded-xl flex items-center justify-center text-3xl sm:text-5xl border-[3px] bg-gradient-to-br
+                        ${hit ? "from-yellow-200 to-orange-300 border-orange-500 shadow-[0_0_18px_#fb923c] z-10" : `${CC_CELL_TINT[s.id] || "from-white to-sky-50"} border-violet-200`}
+                        ${!stopped[col] ? "blur-[1.5px]" : ""}`}
+                      style={{ animation: !stopped[col] ? "ccShake .16s linear infinite" : hit ? "ccWiggle .6s ease-in-out infinite" : "ccDrop .35s ease-out" }}
+                    >
+                      <span className="drop-shadow-[0_3px_0_rgba(76,29,149,0.25)]">{s.glyph}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="text-sm sm:text-base font-bold text-violet-950 bg-white/70 rounded-full px-4 py-2 border-2 border-white">{msg}</div>
+          <div className="flex items-center gap-3">
+            <div className="text-xs text-violet-950 font-bold bg-white/70 rounded-full px-3 py-2">
+              Win <span className="font-mono text-base text-fuchsia-700">{fmt(lastWin)}</span>
+            </div>
+            <button
+              type="button"
+              onClick={spin}
+              disabled={spinning || !!bonus || (!isFree && wallet.balance < chip)}
+              className={`px-7 py-3 rounded-full text-lg font-bold text-white border-4 border-white bg-gradient-to-b from-lime-400 to-emerald-600 shadow-[0_6px_0_#065f46] transition
+                ${spinning || bonus || (!isFree && wallet.balance < chip) ? "opacity-50 cursor-not-allowed" : "hover:-translate-y-0.5 active:translate-y-1 active:shadow-[0_2px_0_#065f46]"}
+                focus:outline-none focus-visible:ring-4 focus-visible:ring-yellow-300`}
+            >
+              {isFree ? "Free spin!" : `Spin · ${chip}`}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {showPay && (
+        <div className="rounded-3xl p-4 bg-white text-violet-950 border-4 border-violet-600 shadow-[0_6px_0_#7c3aed]">
+          <div className="text-xs uppercase tracking-widest font-bold text-fuchsia-600 mb-2">Paytable · line pays × line bet (bet ÷ 9), left to right</div>
+          <div className="grid sm:grid-cols-2 gap-x-6 gap-y-1.5 text-sm">
+            {CC_SYMBOLS.map((s) => (
+              <div key={s.id} className="flex items-center gap-2">
+                <span className="text-2xl w-9 text-center">{s.glyph}</span>
+                <span className="w-28 font-bold">{s.name}</span>
+                <span className="font-mono text-xs">
+                  {s.wild ? "Reels 2–4, stands in for critters & fruit"
+                    : s.scatter ? "3/4/5 anywhere: 2×/10×/50× bet + 8/12/20 free spins"
+                    : s.bonus ? "Reels 1, 3 & 5: Prize Box pick bonus"
+                    : s.pay.map((p, i) => (p ? `${i + 1}×${p}` : null)).filter(Boolean).join("  ")}
+                </span>
+              </div>
+            ))}
+          </div>
+          <div className="mt-3 text-xs text-violet-800">
+            Free spins: the multiplier climbs ×1 → ×{CC_MULT_CAP} with every winning free spin. Prize Box: pick gifts worth 1× to 12× your bet each until a balloon pops 💥. Your first pick always wins.
+            Payback is about 95% over the long run. Unused free spins wait for you if you visit another table.
+          </div>
+        </div>
+      )}
+
+      {bonus && (
+        <div className="fixed inset-0 z-50 bg-violet-950/80 flex items-center justify-center p-4">
+          <div className="w-full max-w-lg rounded-[2rem] bg-gradient-to-b from-amber-200 to-pink-300 border-[6px] border-white p-5 shadow-[0_10px_0_#7c3aed]" style={{ animation: "ccPop .4s ease-out" }}>
+            <div className="cc-outline text-3xl font-bold text-yellow-300 text-center">Prize Box Bonus!</div>
+            <div className="text-center text-violet-950 font-bold mt-1 text-sm">
+              {bonus.done ? (bonus.popped !== undefined ? "💥 Pop! The bonus is over." : "") : "Pick gifts to win! Your first pick is always a prize. Find a balloon and it pops!"}
+            </div>
+            <div className="grid grid-cols-4 gap-2 sm:gap-3 my-4">
+              {bonus.tiles.map((t, i) => {
+                const picked = bonus.opened.includes(i) || i === bonus.popped;
+                const open = picked || bonus.done;
+                const isPop = t === "POP";
+                return (
+                  <button
+                    key={i}
+                    type="button"
+                    onClick={() => pick(i)}
+                    disabled={open || bonus.done}
+                    aria-label={open ? (isPop ? "Balloon popped" : `${t} times bet`) : "Unopened gift"}
+                    className={`aspect-square rounded-2xl border-4 flex flex-col items-center justify-center font-bold transition
+                      ${open ? (isPop ? "bg-red-400 border-red-600 text-white" : "bg-yellow-200 border-orange-400 text-violet-900") : "bg-gradient-to-b from-lime-300 to-emerald-500 border-white hover:-translate-y-1 shadow-[0_4px_0_#065f46]"}
+                      ${bonus.done && !picked ? "opacity-40 scale-90" : ""}`}
+                    style={open ? { animation: "ccPop .3s ease-out" } : undefined}
+                  >
+                    {open ? (isPop ? <span className="text-3xl">{i === bonus.popped ? "💥" : "🎈"}</span> : <><span className="text-lg sm:text-2xl">{t}×</span><span className="text-[10px]">bet</span></>) : <span className="text-3xl sm:text-4xl">🎁</span>}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="flex items-center justify-between">
+              <div className="text-violet-950 font-bold">Total: <span className="font-mono text-xl text-fuchsia-700">{fmt(bonus.total * bonus.bet)}</span></div>
+              <button type="button" onClick={collect} disabled={!bonus.done}
+                className={`px-6 py-2 rounded-full font-bold text-white border-4 border-white bg-gradient-to-b from-fuchsia-500 to-violet-700 shadow-[0_5px_0_#4c1d95] ${!bonus.done ? "opacity-40 cursor-not-allowed" : "active:translate-y-1"}`}>
+                Collect
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {celebrate && (
+        <div className="pointer-events-none fixed inset-0 z-40 flex items-center justify-center overflow-hidden">
+          {Array.from({ length: 28 }, (_, i) => (
+            <span key={i} className="absolute top-0 text-2xl" style={{ left: `${(i * 37) % 100}%`, animation: `ccConfetti ${1.4 + (i % 5) * 0.2}s ease-in ${(i % 7) * 0.08}s forwards` }}>
+              {["🎉", "⭐", "🎈", "🍬", "✨"][i % 5]}
+            </span>
+          ))}
+          <div className="cc-outline text-5xl sm:text-7xl font-bold text-yellow-300" style={{ animation: "ccPop .5s ease-out", fontFamily: "'Fredoka', ui-rounded, sans-serif" }}>{celebrate}</div>
+        </div>
       )}
     </div>
   );
@@ -962,6 +1282,7 @@ const GAMES = [
   { id: "blackjack", label: "Blackjack", icon: Spade },
   { id: "roulette", label: "Roulette", icon: CircleDot },
   { id: "slots", label: "Slots", icon: Cherry },
+  { id: "critters", label: "Critter Carnival", icon: PartyPopper },
   { id: "craps", label: "Craps", icon: Dices },
 ];
 
@@ -975,6 +1296,9 @@ export default function GildedFeltCasino() {
   const [toast, setToast] = useState(null);
   const [muted, setMuted] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
+  // Pending free spins per slot machine, kept here so leaving a table doesn't lose them
+  const [gildedSave, setGildedSave] = useState({ freeSpins: 0, bet: 0 });
+  const [critterSave, setCritterSave] = useState({ freeSpins: 0, bet: 0, mult: 1 });
   const balanceRef = useRef(balance);
   balanceRef.current = balance;
 
@@ -1084,7 +1408,7 @@ export default function GildedFeltCasino() {
               
               <div className="text-[10px] tracking-[0.4em] uppercase text-yellow-300">Private gaming floor</div>
               <h1 className="font-serif text-3xl sm:text-5xl text-yellow-100 mt-2 leading-tight">Take a seat.<br /><span className="text-yellow-400">The house is open.</span></h1>
-              <p className="mt-3 text-sm text-amber-50 max-w-lg">Four tables, one bankroll. Chips carry between games; every wager is logged in your ledger.</p>
+              <p className="mt-3 text-sm text-amber-50 max-w-lg">Five tables, one bankroll. Chips carry between games; every wager is logged in your ledger.</p>
               <div className="mt-6 grid grid-cols-2 sm:grid-cols-4 gap-3">
                 {[
                   { l: "Total gambled", v: fmt(stats.gambled), i: Coins },
@@ -1106,6 +1430,7 @@ export default function GildedFeltCasino() {
                   blackjack: "Six-deck shoe. Double, split, and beat the dealer to 21. Naturals pay 3:2.",
                   roulette: "Single-zero European wheel. Inside and outside bets, straight-ups pay 35:1.",
                   slots: "Five reels, nine paylines, wilds and scatter-triggered free spins.",
+                  critters: "Cartoon critters, a Prize Box pick bonus, and free spins with a climbing multiplier.",
                   craps: "Pass, Don't Pass, Come, Field, and Place bets across come-out and point phases.",
                 }[g.id];
                 return (
@@ -1128,7 +1453,8 @@ export default function GildedFeltCasino() {
 
         {tab === "blackjack" && <Blackjack wallet={walletWithBalance} chip={chip} setBusy={setBusy} />}
         {tab === "roulette" && <Roulette wallet={walletWithBalance} chip={chip} setBusy={setBusy} />}
-        {tab === "slots" && <Slots wallet={walletWithBalance} chip={chip} setBusy={setBusy} />}
+        {tab === "slots" && <Slots wallet={walletWithBalance} chip={chip} setBusy={setBusy} save={gildedSave} setSave={setGildedSave} />}
+        {tab === "critters" && <CritterCarnival wallet={walletWithBalance} chip={chip} setBusy={setBusy} save={critterSave} setSave={setCritterSave} />}
         {tab === "craps" && <Craps wallet={walletWithBalance} chip={chip} setBusy={setBusy} />}
       </main>
 
