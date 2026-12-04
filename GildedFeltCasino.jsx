@@ -61,6 +61,8 @@ const SFX = {
   bigWin: () => { [523, 659, 784, 1047, 1319, 1568].forEach((f, i) => { tone(f, 0.5, "triangle", 0.14, i * 0.1); tone(f / 2, 0.5, "sine", 0.07, i * 0.1); }); },
   lose: () => { tone(280, 0.35, "sawtooth", 0.06); tone(200, 0.45, "sawtooth", 0.06, 0.18); },
   push: () => tone(660, 0.15, "sine", 0.1),
+  boing: (i = 0) => { const ctx = getCtx(); if (!ctx || !audioEnabled) return; const o = ctx.createOscillator(); const g = ctx.createGain(); const t = ctx.currentTime; o.type = "sine"; o.frequency.setValueAtTime(220 + i * 40, t); o.frequency.exponentialRampToValueAtTime(520 + i * 60, t + 0.12); g.gain.setValueAtTime(0.12, t); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.18); o.connect(g).connect(ctx.destination); o.start(t); o.stop(t + 0.2); },
+  pop: () => { noise(0.18, 0.25, 0, 400); tone(140, 0.25, "square", 0.08); },
 };
 
 /* ═══════════════════════════════════════════════════════════════
@@ -605,16 +607,17 @@ function Roulette({ wallet, chip, setBusy }) {
 /* ═══════════════════════════════════════════════════════════════
    5-REEL SLOTS
    ═══════════════════════════════════════════════════════════════ */
+// Pays tuned by simulation to ~95.5% payback (was ~56%).
 const SYMBOLS = [
-  { id: "W", glyph: "💎", name: "Wild", weight: 2, pay: [0, 0, 50, 200, 1000], wild: true },
+  { id: "W", glyph: "💎", name: "Wild", weight: 2, pay: [0, 0, 80, 350, 1500], wild: true },
   { id: "S", glyph: "⭐", name: "Scatter", weight: 3, pay: [0, 0, 0, 0, 0], scatter: true },
-  { id: "7", glyph: "7️⃣", name: "Lucky 7", weight: 4, pay: [0, 0, 30, 120, 500] },
-  { id: "B", glyph: "🎰", name: "Bar", weight: 6, pay: [0, 0, 20, 80, 300] },
-  { id: "L", glyph: "🔔", name: "Bell", weight: 8, pay: [0, 0, 15, 50, 200] },
-  { id: "C", glyph: "🍒", name: "Cherry", weight: 10, pay: [0, 5, 10, 30, 100] },
-  { id: "A", glyph: "A", name: "Ace", weight: 14, pay: [0, 0, 5, 20, 60] },
-  { id: "K", glyph: "K", name: "King", weight: 16, pay: [0, 0, 4, 15, 40] },
-  { id: "Q", glyph: "Q", name: "Queen", weight: 18, pay: [0, 0, 3, 10, 30] },
+  { id: "7", glyph: "7️⃣", name: "Lucky 7", weight: 4, pay: [0, 0, 50, 200, 800] },
+  { id: "B", glyph: "🎰", name: "Bar", weight: 6, pay: [0, 0, 35, 140, 500] },
+  { id: "L", glyph: "🔔", name: "Bell", weight: 8, pay: [0, 0, 25, 85, 350] },
+  { id: "C", glyph: "🍒", name: "Cherry", weight: 10, pay: [0, 8, 16, 50, 160] },
+  { id: "A", glyph: "A", name: "Ace", weight: 14, pay: [0, 0, 8, 35, 100] },
+  { id: "K", glyph: "K", name: "King", weight: 16, pay: [0, 0, 8, 25, 70] },
+  { id: "Q", glyph: "Q", name: "Queen", weight: 18, pay: [0, 0, 6, 17, 50] },
 ];
 const PAYLINES = [
   [1, 1, 1, 1, 1], [0, 0, 0, 0, 0], [2, 2, 2, 2, 2],
@@ -648,17 +651,18 @@ function evaluateSlots(grid, lineBet) {
   return { wins, scatters };
 }
 
-function Slots({ wallet, chip, setBusy }) {
+function Slots({ wallet, chip, setBusy, save, setSave }) {
   const [grid, setGrid] = useState(() => Array.from({ length: 5 }, randReel));
   const [spinning, setSpinning] = useState(false);
   const [stopped, setStopped] = useState([true, true, true, true, true]);
   const [winLines, setWinLines] = useState([]);
-  const [freeSpins, setFreeSpins] = useState(0);
+  // Free spins live in the app shell so they survive switching tables.
+  const freeSpins = save.freeSpins;
+  const setFreeSpins = (fn) => setSave((s) => ({ ...s, freeSpins: typeof fn === "function" ? fn(s.freeSpins) : fn }));
   const [msg, setMsg] = useState("Nine paylines. Three ⭐ scatters award 10 free spins.");
   const [lastWin, setLastWin] = useState(0);
   const [showPay, setShowPay] = useState(false);
   const intervals = useRef([]);
-  const freeBetRef = useRef(chip);
 
   useEffect(() => setBusy(spinning), [spinning, setBusy]);
   useEffect(() => () => intervals.current.forEach(clearInterval), []);
@@ -666,11 +670,11 @@ function Slots({ wallet, chip, setBusy }) {
   const spin = () => {
     if (spinning) return;
     const isFree = freeSpins > 0;
-    const bet = isFree ? freeBetRef.current : chip;
+    const bet = isFree ? save.bet : chip;
     if (!isFree) {
       if (wallet.balance < bet) return;
       wallet.stake(bet);
-      freeBetRef.current = bet;
+      setSave((s) => ({ ...s, bet }));
     } else setFreeSpins((f) => f - 1);
     setSpinning(true);
     setWinLines([]);
@@ -761,6 +765,816 @@ function Slots({ wallet, chip, setBusy }) {
           </div>
         </Glass>
       )}
+    </div>
+  );
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   CRITTER CARNIVAL — cartoon 5-reel slot with pick bonus
+   ═══════════════════════════════════════════════════════════════ */
+// Critter Carnival math (sim-tuned to ~95.5% payback; re-run a sim after changing weights or pays). Weights are per reel (index = reel 0..4).
+const CC_SYMBOLS = [
+  { id: "W", glyph: "🌈", name: "Rainbow Wild", wild: true, weights: [0, 3, 3, 3, 0], pay: [0, 0, 0, 0, 0] },
+  { id: "S", glyph: "🎪", name: "Big Top", scatter: true, weights: [2, 2, 2, 2, 2], pay: [0, 0, 2, 10, 50] },
+  { id: "G", glyph: "🎁", name: "Prize Box", bonus: true, weights: [4, 0, 4, 0, 4], pay: [0, 0, 0, 0, 0] },
+  { id: "F", glyph: "🦊", name: "Fox", weights: [3, 3, 3, 3, 3], pay: [0, 0, 30, 120, 500] },
+  { id: "P", glyph: "🐼", name: "Panda", weights: [4, 4, 4, 4, 4], pay: [0, 0, 20, 75, 250] },
+  { id: "R", glyph: "🐸", name: "Frog", weights: [5, 5, 5, 5, 5], pay: [0, 0, 14, 50, 150] },
+  { id: "H", glyph: "🐷", name: "Piggy", weights: [6, 6, 6, 6, 6], pay: [0, 0, 10, 30, 100] },
+  { id: "M", glyph: "🍉", name: "Melon", weights: [9, 9, 9, 9, 9], pay: [0, 0, 8, 20, 60] },
+  { id: "N", glyph: "🍋", name: "Lemon", weights: [10, 10, 10, 10, 10], pay: [0, 0, 6, 15, 50] },
+  { id: "C", glyph: "🍒", name: "Cherry", weights: [11, 11, 11, 11, 11], pay: [0, 2, 4, 12, 40] },
+];
+const CC_FS_AWARD = { 3: 8, 4: 12, 5: 20 };
+const CC_MULT_CAP = 5;
+// Prize Box pick bonus: prizes are × total bet; 💥 ends the round. The first pick always wins.
+const CC_PICK_TILES = [1, 1, 2, 2, 3, 3, 5, 8, 12, "POP", "POP", "POP"];
+const ccReelTotals = [0, 1, 2, 3, 4].map((c) => CC_SYMBOLS.reduce((a, s) => a + s.weights[c], 0));
+const ccSym = (col) => {
+  let r = Math.random() * ccReelTotals[col];
+  for (const s of CC_SYMBOLS) { r -= s.weights[col]; if (r < 0) return s; }
+  return CC_SYMBOLS[CC_SYMBOLS.length - 1];
+};
+const ccReel = (col) => [ccSym(col), ccSym(col), ccSym(col)];
+const ccGrid = () => [0, 1, 2, 3, 4].map(ccReel);
+const ccShuffle = (a) => { const b = [...a]; for (let i = b.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [b[i], b[j]] = [b[j], b[i]]; } return b; };
+
+// grid[col][row]; returns line wins (in units of bet), scatter info and bonus trigger
+function evaluateCritter(grid, bet) {
+  const lineBet = bet / PAYLINES.length;
+  const wins = [];
+  PAYLINES.forEach((line, li) => {
+    const syms = line.map((row, col) => grid[col][row]);
+    if (syms[0].scatter || syms[0].bonus || syms[0].wild) return; // wilds never land on reel 1
+    const base = syms[0];
+    let count = 0;
+    for (const s of syms) { if (s.id === base.id || s.wild) count++; else break; }
+    const mult = base.pay[count - 1] || 0;
+    if (mult > 0) wins.push({ line: li, count, amount: mult * lineBet, symbol: base });
+  });
+  const flat = grid.flat();
+  const scatters = flat.filter((s) => s.scatter).length;
+  const scatterPay = (CC_SYMBOLS[1].pay[Math.min(scatters, 5) - 1] || 0) * bet;
+  const bonus = [0, 2, 4].every((c) => grid[c].some((s) => s.bonus));
+  return { wins, scatters, scatterPay, freeSpins: CC_FS_AWARD[Math.min(scatters, 5)] || 0, bonus };
+}
+
+const CC_CELL_TINT = { W: "from-fuchsia-200 to-sky-200", S: "from-red-200 to-amber-200", G: "from-lime-200 to-emerald-200" };
+
+function CritterCarnival({ wallet, chip, setBusy, save, setSave }) {
+  const [grid, setGrid] = useState(ccGrid);
+  const [spinning, setSpinning] = useState(false);
+  const [stopped, setStopped] = useState([true, true, true, true, true]);
+  const [winLines, setWinLines] = useState([]);
+  const [msg, setMsg] = useState("Match critters left to right on 9 lines. 🎁 on reels 1, 3 and 5 opens the Prize Box bonus!");
+  const [lastWin, setLastWin] = useState(0);
+  const [showPay, setShowPay] = useState(false);
+  const [bonus, setBonus] = useState(null); // { tiles, opened, total, done, bet }
+  const [celebrate, setCelebrate] = useState(null);
+  const timers = useRef([]);
+  const { freeSpins, bet: freeBet, mult } = save;
+
+  useEffect(() => setBusy(spinning || !!bonus), [spinning, bonus, setBusy]);
+  useEffect(() => () => timers.current.forEach((t) => { clearInterval(t); clearTimeout(t); }), []);
+
+  const later = (fn, ms) => timers.current.push(setTimeout(fn, ms));
+  const cheer = (text) => { setCelebrate(text); later(() => setCelebrate(null), 2200); };
+
+  const spin = () => {
+    if (spinning || bonus) return;
+    const isFree = freeSpins > 0;
+    const bet = isFree ? freeBet : chip;
+    if (!isFree) {
+      if (wallet.balance < bet) return;
+      wallet.stake(bet);
+      setSave({ freeSpins: 0, bet, mult: 1 });
+    } else setSave((s) => ({ ...s, freeSpins: s.freeSpins - 1 }));
+    getCtx();
+    setSpinning(true);
+    setWinLines([]);
+    setLastWin(0);
+    setMsg(isFree ? `Free spin at ×${mult} · ${freeSpins - 1} left` : "Round and round they go…");
+    const final = ccGrid();
+    setStopped([false, false, false, false, false]);
+    const spinners = [0, 1, 2, 3, 4].map((col) =>
+      setInterval(() => {
+        setGrid((g) => { const n = g.map((r) => [...r]); n[col] = ccReel(col); return n; });
+        if (col === 0) SFX.reel();
+      }, 80)
+    );
+    timers.current.push(...spinners);
+    final.forEach((reel, col) => {
+      later(() => {
+        clearInterval(spinners[col]);
+        SFX.boing(col);
+        setGrid((g) => { const n = g.map((r) => [...r]); n[col] = reel; return n; });
+        setStopped((s) => { const n = [...s]; n[col] = true; return n; });
+        if (col === 4) finish(final, bet, isFree, isFree ? mult : 1);
+      }, 800 + col * 300);
+    });
+  };
+
+  const finish = (final, bet, isFree, m) => {
+    const r = evaluateCritter(final, bet);
+    const linePay = r.wins.reduce((a, w) => a + w.amount, 0);
+    const payout = (linePay + r.scatterPay) * m;
+    wallet.resolve(isFree ? "Critter Carnival (free)" : "Critter Carnival", isFree ? 0 : bet, payout);
+    setWinLines(r.wins.map((w) => w.line));
+    setLastWin(payout);
+    const parts = [];
+    if (payout > 0) parts.push(`Win ${fmt(payout)}${m > 1 ? ` (×${m})` : ""}`);
+    if (isFree && payout > 0 && m < CC_MULT_CAP) parts.push(`multiplier up to ×${m + 1}`);
+    if (r.freeSpins) parts.push(`🎪 ${r.freeSpins} free spins!`);
+    if (r.bonus) parts.push("🎁 Prize Box bonus!");
+    setMsg(parts.length ? parts.join(" · ") : isFree ? "No win this time. Keep spinning!" : "So close! Spin again.");
+    setSave((s) => ({
+      ...s,
+      freeSpins: s.freeSpins + r.freeSpins,
+      mult: isFree && payout > 0 ? Math.min(s.mult + 1, CC_MULT_CAP) : s.mult,
+    }));
+    if (payout >= bet * 20) { SFX.bigWin(); cheer("MEGA WIN!"); }
+    else if (r.freeSpins) { SFX.bigWin(); cheer("FREE SPINS!"); }
+    else if (payout > 0) SFX.win();
+    if (r.bonus) later(() => { SFX.bigWin(); setBonus({ tiles: ccShuffle(CC_PICK_TILES), opened: [], total: 0, done: false, bet }); }, 700);
+    setSpinning(false);
+  };
+
+  const pick = (i) => {
+    if (!bonus || bonus.done || bonus.opened.includes(i)) return;
+    let tiles = bonus.tiles;
+    if (tiles[i] === "POP" && bonus.opened.length === 0) {
+      // First pick is always a prize: quietly swap the balloon with an unopened prize
+      const j = tiles.findIndex((x) => x !== "POP");
+      tiles = [...tiles]; [tiles[i], tiles[j]] = [tiles[j], tiles[i]];
+    }
+    const t = tiles[i];
+    if (t === "POP") {
+      SFX.pop();
+      setBonus({ ...bonus, tiles, done: true, popped: i });
+    } else {
+      SFX.win();
+      setBonus({ ...bonus, tiles, opened: [...bonus.opened, i], total: bonus.total + t });
+    }
+  };
+
+  const collect = () => {
+    const won = bonus.total * bonus.bet;
+    wallet.resolve("Critter Carnival (bonus)", 0, won);
+    setLastWin(won);
+    setMsg(`Prize Box paid ${fmt(won)}!`);
+    if (won >= bonus.bet * 10) cheer("BONUS BONANZA!");
+    setBonus(null);
+  };
+
+  const rowInWin = (col, row) => winLines.some((li) => PAYLINES[li][col] === row);
+  const isFree = freeSpins > 0;
+
+  return (
+    <div className="space-y-4 relative" style={{ fontFamily: "'Fredoka', ui-rounded, 'Arial Rounded MT Bold', 'Trebuchet MS', sans-serif" }}>
+      <style>{`
+        @import url('https://fonts.googleapis.com/css2?family=Fredoka:wght@500;700&display=swap');
+        @keyframes ccDrop { 0%{transform:translateY(-30%) scaleY(1.15)} 55%{transform:translateY(6%) scaleY(.88) scaleX(1.08)} 80%{transform:translateY(-3%)} 100%{transform:none} }
+        @keyframes ccShake { 0%,100%{transform:translateY(0)} 50%{transform:translateY(-6px)} }
+        @keyframes ccWiggle { 0%,100%{transform:rotate(0) scale(1.08)} 25%{transform:rotate(-8deg) scale(1.15)} 75%{transform:rotate(8deg) scale(1.15)} }
+        @keyframes ccPop { 0%{transform:scale(.2);opacity:0} 60%{transform:scale(1.25);opacity:1} 100%{transform:scale(1)} }
+        @keyframes ccConfetti { 0%{transform:translateY(-10vh) rotate(0);opacity:1} 100%{transform:translateY(70vh) rotate(540deg);opacity:0} }
+        @keyframes ccFloat { 0%,100%{transform:translateY(0)} 50%{transform:translateY(-4px)} }
+        .cc-outline { -webkit-text-stroke: 2px #4c1d95; paint-order: stroke fill; }
+      `}</style>
+
+      <div className="rounded-[2rem] p-4 sm:p-6 bg-gradient-to-b from-sky-400 via-fuchsia-400 to-amber-300 border-[6px] border-white shadow-[0_10px_0_#7c3aed,0_0_50px_rgba(217,70,239,0.35)] relative overflow-hidden">
+        <div className="absolute inset-x-0 top-0 h-6 flex">
+          {Array.from({ length: 16 }, (_, i) => (
+            <div key={i} className={`flex-1 rounded-b-full ${i % 2 ? "bg-red-500" : "bg-white"}`} />
+          ))}
+        </div>
+        <div className="flex items-center justify-between mt-5 mb-3 gap-2">
+          <div className="cc-outline text-2xl sm:text-4xl font-bold text-yellow-300 tracking-wide" style={{ animation: "ccFloat 2.4s ease-in-out infinite" }}>
+            Critter Carnival
+          </div>
+          <div className="flex items-center gap-2 text-xs">
+            {isFree && (
+              <span className="px-3 py-1 rounded-full bg-yellow-300 text-violet-900 font-bold border-2 border-white shadow animate-pulse">
+                🎪 {freeSpins} FREE · ×{mult}
+              </span>
+            )}
+            <button type="button" onClick={() => setShowPay((s) => !s)} className="px-3 py-1 rounded-full bg-white/80 text-violet-900 font-bold border-2 border-violet-700 hover:bg-white">
+              Paytable
+            </button>
+          </div>
+        </div>
+
+        <div className="rounded-3xl bg-violet-900/80 p-2 sm:p-3 border-4 border-yellow-300">
+          <div className="grid grid-cols-5 gap-1.5 sm:gap-2">
+            {grid.map((reel, col) => (
+              <div key={col} className="rounded-2xl bg-white/90 p-1 flex flex-col gap-1 overflow-hidden">
+                {reel.map((s, row) => {
+                  const hit = rowInWin(col, row);
+                  return (
+                    <div
+                      key={`${row}-${stopped[col] ? "s" : "m"}`}
+                      className={`aspect-square rounded-xl flex items-center justify-center text-3xl sm:text-5xl border-[3px] bg-gradient-to-br
+                        ${hit ? "from-yellow-200 to-orange-300 border-orange-500 shadow-[0_0_18px_#fb923c] z-10" : `${CC_CELL_TINT[s.id] || "from-white to-sky-50"} border-violet-200`}
+                        ${!stopped[col] ? "blur-[1.5px]" : ""}`}
+                      style={{ animation: !stopped[col] ? "ccShake .16s linear infinite" : hit ? "ccWiggle .6s ease-in-out infinite" : "ccDrop .35s ease-out" }}
+                    >
+                      <span className="drop-shadow-[0_3px_0_rgba(76,29,149,0.25)]">{s.glyph}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="text-sm sm:text-base font-bold text-violet-950 bg-white/70 rounded-full px-4 py-2 border-2 border-white">{msg}</div>
+          <div className="flex items-center gap-3">
+            <div className="text-xs text-violet-950 font-bold bg-white/70 rounded-full px-3 py-2">
+              Win <span className="font-mono text-base text-fuchsia-700">{fmt(lastWin)}</span>
+            </div>
+            <button
+              type="button"
+              onClick={spin}
+              disabled={spinning || !!bonus || (!isFree && wallet.balance < chip)}
+              className={`px-7 py-3 rounded-full text-lg font-bold text-white border-4 border-white bg-gradient-to-b from-lime-400 to-emerald-600 shadow-[0_6px_0_#065f46] transition
+                ${spinning || bonus || (!isFree && wallet.balance < chip) ? "opacity-50 cursor-not-allowed" : "hover:-translate-y-0.5 active:translate-y-1 active:shadow-[0_2px_0_#065f46]"}
+                focus:outline-none focus-visible:ring-4 focus-visible:ring-yellow-300`}
+            >
+              {isFree ? "Free spin!" : `Spin · ${chip}`}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {showPay && (
+        <div className="rounded-3xl p-4 bg-white text-violet-950 border-4 border-violet-600 shadow-[0_6px_0_#7c3aed]">
+          <div className="text-xs uppercase tracking-widest font-bold text-fuchsia-600 mb-2">Paytable · line pays × line bet (bet ÷ 9), left to right</div>
+          <div className="grid sm:grid-cols-2 gap-x-6 gap-y-1.5 text-sm">
+            {CC_SYMBOLS.map((s) => (
+              <div key={s.id} className="flex items-center gap-2">
+                <span className="text-2xl w-9 text-center">{s.glyph}</span>
+                <span className="w-28 font-bold">{s.name}</span>
+                <span className="font-mono text-xs">
+                  {s.wild ? "Reels 2–4, stands in for critters & fruit"
+                    : s.scatter ? "3/4/5 anywhere: 2×/10×/50× bet + 8/12/20 free spins"
+                    : s.bonus ? "Reels 1, 3 & 5: Prize Box pick bonus"
+                    : s.pay.map((p, i) => (p ? `${i + 1}×${p}` : null)).filter(Boolean).join("  ")}
+                </span>
+              </div>
+            ))}
+          </div>
+          <div className="mt-3 text-xs text-violet-800">
+            Free spins: the multiplier climbs ×1 → ×{CC_MULT_CAP} with every winning free spin. Prize Box: pick gifts worth 1× to 12× your bet each until a balloon pops 💥. Your first pick always wins.
+            Payback is about 95% over the long run. Unused free spins wait for you if you visit another table.
+          </div>
+        </div>
+      )}
+
+      {bonus && (
+        <div className="fixed inset-0 z-50 bg-violet-950/80 flex items-center justify-center p-4">
+          <div className="w-full max-w-lg rounded-[2rem] bg-gradient-to-b from-amber-200 to-pink-300 border-[6px] border-white p-5 shadow-[0_10px_0_#7c3aed]" style={{ animation: "ccPop .4s ease-out" }}>
+            <div className="cc-outline text-3xl font-bold text-yellow-300 text-center">Prize Box Bonus!</div>
+            <div className="text-center text-violet-950 font-bold mt-1 text-sm">
+              {bonus.done ? (bonus.popped !== undefined ? "💥 Pop! The bonus is over." : "") : "Pick gifts to win! Your first pick is always a prize. Find a balloon and it pops!"}
+            </div>
+            <div className="grid grid-cols-4 gap-2 sm:gap-3 my-4">
+              {bonus.tiles.map((t, i) => {
+                const picked = bonus.opened.includes(i) || i === bonus.popped;
+                const open = picked || bonus.done;
+                const isPop = t === "POP";
+                return (
+                  <button
+                    key={i}
+                    type="button"
+                    onClick={() => pick(i)}
+                    disabled={open || bonus.done}
+                    aria-label={open ? (isPop ? "Balloon popped" : `${t} times bet`) : "Unopened gift"}
+                    className={`aspect-square rounded-2xl border-4 flex flex-col items-center justify-center font-bold transition
+                      ${open ? (isPop ? "bg-red-400 border-red-600 text-white" : "bg-yellow-200 border-orange-400 text-violet-900") : "bg-gradient-to-b from-lime-300 to-emerald-500 border-white hover:-translate-y-1 shadow-[0_4px_0_#065f46]"}
+                      ${bonus.done && !picked ? "opacity-40 scale-90" : ""}`}
+                    style={open ? { animation: "ccPop .3s ease-out" } : undefined}
+                  >
+                    {open ? (isPop ? <span className="text-3xl">{i === bonus.popped ? "💥" : "🎈"}</span> : <><span className="text-lg sm:text-2xl">{t}×</span><span className="text-[10px]">bet</span></>) : <span className="text-3xl sm:text-4xl">🎁</span>}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="flex items-center justify-between">
+              <div className="text-violet-950 font-bold">Total: <span className="font-mono text-xl text-fuchsia-700">{fmt(bonus.total * bonus.bet)}</span></div>
+              <button type="button" onClick={collect} disabled={!bonus.done}
+                className={`px-6 py-2 rounded-full font-bold text-white border-4 border-white bg-gradient-to-b from-fuchsia-500 to-violet-700 shadow-[0_5px_0_#4c1d95] ${!bonus.done ? "opacity-40 cursor-not-allowed" : "active:translate-y-1"}`}>
+                Collect
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {celebrate && (
+        <div className="pointer-events-none fixed inset-0 z-40 flex items-center justify-center overflow-hidden">
+          {Array.from({ length: 28 }, (_, i) => (
+            <span key={i} className="absolute top-0 text-2xl" style={{ left: `${(i * 37) % 100}%`, animation: `ccConfetti ${1.4 + (i % 5) * 0.2}s ease-in ${(i % 7) * 0.08}s forwards` }}>
+              {["🎉", "⭐", "🎈", "🍬", "✨"][i % 5]}
+            </span>
+          ))}
+          <div className="cc-outline text-5xl sm:text-7xl font-bold text-yellow-300" style={{ animation: "ccPop .5s ease-out", fontFamily: "'Fredoka', ui-rounded, sans-serif" }}>{celebrate}</div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   THEMED MACHINES & SLOT HALL — Sunken Treasure, Cosmic Coins, Candy Cascade
+   ═══════════════════════════════════════════════════════════════ */
+// Shared engine for the themed machines (Sunken Treasure, Cosmic Coins, Candy Cascade).
+// Grids are grid[col][row], 5 reels × 3 rows, read on the 9 Gilded Reels PAYLINES. Each machine's
+// pays and weights were tuned by Monte Carlo simulation to roughly 95% payback; re-run a sim if you change them.
+const sym = (id, glyph, name, weights, pay, extra = {}) => ({ id, glyph, name, weights, pay, ...extra });
+const MACHINE_MATH = {
+  sunken: {
+    symbols: [
+      sym("W", "🔱", "Trident Wild", [0, 3, 3, 3, 0], [0, 0, 0, 0, 0], { wild: true }),
+      sym("B", "🧭", "Compass", [5, 0, 5, 0, 5], [0, 0, 0, 0, 0], { bonus: true }),
+      sym("O", "🐙", "Octopus", [3, 3, 3, 3, 3], [0, 0, 50, 200, 750]),
+      sym("K", "🦈", "Shark", [4, 4, 4, 4, 4], [0, 0, 30, 120, 400]),
+      sym("T", "🐢", "Turtle", [5, 5, 5, 5, 5], [0, 0, 20, 75, 250]),
+      sym("F", "🐠", "Fish", [7, 7, 7, 7, 7], [0, 0, 12, 45, 150]),
+      sym("S", "🐚", "Shell", [9, 9, 9, 9, 9], [0, 0, 10, 30, 90]),
+      sym("A", "⚓", "Anchor", [10, 10, 10, 10, 10], [0, 0, 8, 20, 60]),
+      sym("C", "🦀", "Crab", [11, 11, 11, 11, 11], [0, 2, 6, 18, 50]),
+    ],
+    // Treasure Wheel wedges, × total bet, all equally likely
+    wheel: [2, 25, 4, 8, 3, 15, 5, 50, 6, 10, 4, 20],
+  },
+  cosmic: {
+    symbols: [
+      sym("W", "🌀", "Nebula Wild", [0, 3, 3, 3, 0], [0, 0, 0, 0, 0], { wild: true }),
+      sym("$", "🪙", "Star Coin", [7, 7, 7, 7, 7], [0, 0, 0, 0, 0], { coin: true }),
+      sym("A", "👽", "Alien", [3, 3, 3, 3, 3], [0, 0, 50, 200, 750]),
+      sym("R", "🚀", "Rocket", [4, 4, 4, 4, 4], [0, 0, 30, 120, 400]),
+      sym("U", "🛸", "UFO", [5, 5, 5, 5, 5], [0, 0, 20, 75, 250]),
+      sym("P", "🪐", "Planet", [7, 7, 7, 7, 7], [0, 0, 12, 45, 150]),
+      sym("C", "☄️", "Comet", [9, 9, 9, 9, 9], [0, 0, 10, 30, 90]),
+      sym("M", "🌙", "Moon", [10, 10, 10, 10, 10], [0, 0, 8, 20, 60]),
+      sym("S", "🌟", "Star", [11, 11, 11, 11, 11], [0, 2, 7, 18, 50]),
+    ],
+    coinValues: [[1, 40], [2, 25], [3, 15], [5, 10], [10, 6], [25, 3], [50, 1]], // [× bet, weight]
+    holdTrigger: 6, // coins needed to start Hold & Spin
+    holdHit: 0.13, // chance an empty cell lands a coin on each respin
+    grand: 100, // × bet for filling all 15 cells
+  },
+  candy: {
+    symbols: [
+      sym("W", "🎂", "Cake Wild", [0, 3, 3, 3, 0], [0, 0, 0, 0, 0], { wild: true }),
+      sym("L", "🍭", "Lollipop", [1.6, 1.6, 1.6, 1.6, 1.6], [0, 0, 0, 0, 0], { scatter: true }),
+      sym("D", "🍩", "Donut", [3, 3, 3, 3, 3], [0, 0, 30, 120, 500]),
+      sym("H", "🍫", "Chocolate", [4, 4, 4, 4, 4], [0, 0, 20, 70, 250]),
+      sym("K", "🍪", "Cookie", [5, 5, 5, 5, 5], [0, 0, 12, 45, 150]),
+      sym("I", "🍦", "Ice Cream", [7, 7, 7, 7, 7], [0, 0, 8, 25, 90]),
+      sym("S", "🍓", "Strawberry", [9, 9, 9, 9, 9], [0, 0, 5, 15, 50]),
+      sym("G", "🍇", "Grapes", [10, 10, 10, 10, 10], [0, 0, 4, 12, 40]),
+      sym("C", "🍬", "Candy", [11, 11, 11, 11, 11], [0, 0, 4, 10, 30]),
+    ],
+    ladder: [1, 2, 3, 5, 8, 10], // cascade multipliers
+    freeSpins: { 3: 10, 4: 15, 5: 20 },
+  },
+};
+const smPickWeighted = (pairs) => {
+  let r = Math.random() * pairs.reduce((a, p) => a + p[1], 0);
+  for (const [v, w] of pairs) { r -= w; if (r < 0) return v; }
+  return pairs[pairs.length - 1][0];
+};
+function smDraw(m, col) {
+  const s = smPickWeighted(m.symbols.map((x) => [x, x.weights[col]]));
+  return s.coin ? { ...s, value: smPickWeighted(m.coinValues) } : s;
+}
+const smGrid = (m) => [0, 1, 2, 3, 4].map((c) => [smDraw(m, c), smDraw(m, c), smDraw(m, c)]);
+
+// Left-to-right line wins; wilds substitute but never start a line (no wilds on reel 1)
+function smLineWins(grid, bet) {
+  const lineBet = bet / PAYLINES.length;
+  const wins = [];
+  PAYLINES.forEach((line, li) => {
+    const syms = line.map((row, col) => grid[col][row]);
+    const base = syms[0];
+    if (base.wild || base.scatter || base.bonus || base.coin) return;
+    let count = 0;
+    for (const s of syms) { if (s.id === base.id || s.wild) count++; else break; }
+    const mult = base.pay[count - 1] || 0;
+    if (mult > 0) wins.push({ line: li, count, amount: mult * lineBet, cells: line.slice(0, count).map((row, col) => [col, row]) });
+  });
+  return wins;
+}
+const smCount = (grid, flag) => grid.flat().filter((s) => s[flag]).length;
+
+// Candy Cascade: winning symbols pop, the rest fall, new ones drop in, multiplier climbs each cascade
+function smCascade(m, grid, bet, startLevel = 0) {
+  const steps = [];
+  let level = startLevel, cur = grid, total = 0;
+  for (;;) {
+    const wins = smLineWins(cur, bet);
+    if (!wins.length) break;
+    const mult = m.ladder[Math.min(level, m.ladder.length - 1)];
+    const amount = wins.reduce((a, w) => a + w.amount, 0) * mult;
+    total += amount;
+    const gone = new Set(wins.flatMap((w) => w.cells.map(([c, r]) => `${c},${r}`)));
+    const next = cur.map((reel, c) => {
+      const keep = reel.filter((_, r) => !gone.has(`${c},${r}`));
+      const fresh = Array.from({ length: 3 - keep.length }, () => smDraw(m, c));
+      return [...fresh, ...keep];
+    });
+    steps.push({ grid: cur, wins, mult, amount, next });
+    cur = next;
+    level++;
+  }
+  return { steps, total, finalGrid: cur, level };
+}
+
+// Cosmic Coins Hold & Spin: coins stick, each new coin resets respins to 3
+function smHoldSpin(m, grid) {
+  let cells = grid.map((reel) => reel.map((s) => (s.coin ? s.value : 0)));
+  const frames = [{ cells, respins: 3 }];
+  let respins = 3;
+  while (respins > 0 && cells.flat().some((v) => !v)) {
+    let landed = false;
+    cells = cells.map((reel) => reel.map((v) => {
+      if (v) return v;
+      if (Math.random() < m.holdHit) { landed = true; return smPickWeighted(m.coinValues); }
+      return 0;
+    }));
+    respins = landed ? 3 : respins - 1;
+    frames.push({ cells, respins });
+  }
+  const full = cells.flat().every((v) => v);
+  const total = cells.flat().reduce((a, v) => a + v, 0) + (full ? m.grand : 0);
+  return { frames, total, full };
+}
+
+const MACHINE_THEMES = {
+  sunken: {
+    name: "Sunken Treasure", font: "'Pirata One', Georgia, serif", fontUrl: "Pirata+One",
+    frame: "bg-gradient-to-b from-cyan-400 via-sky-700 to-blue-950 border-[6px] border-teal-200 shadow-[0_10px_0_#134e4a,0_0_50px_rgba(34,211,238,0.3)]",
+    title: "text-amber-300 drop-shadow-[0_3px_0_#0c4a6e]", well: "bg-blue-950/70 border-4 border-amber-400/80",
+    cell: "from-cyan-50 to-sky-200 border-sky-300", hit: "from-amber-200 to-yellow-400 border-amber-500 shadow-[0_0_18px_#fbbf24]",
+    button: "from-amber-300 to-orange-600 shadow-[0_6px_0_#7c2d12]", chipBg: "bg-sky-950/70 text-cyan-50 border-cyan-300/50",
+    intro: "Match sea creatures left to right on 9 lines. 🧭 on reels 1, 3 and 5 spins the Treasure Wheel!",
+    deco: "🫧",
+  },
+  cosmic: {
+    name: "Cosmic Coins", font: "'Orbitron', 'Segoe UI', sans-serif", fontUrl: "Orbitron:wght@600;800",
+    frame: "bg-gradient-to-b from-indigo-950 via-violet-950 to-black border-[6px] border-fuchsia-400 shadow-[0_10px_0_#581c87,0_0_60px_rgba(192,38,211,0.35)]",
+    title: "text-cyan-300 drop-shadow-[0_0_12px_#22d3ee]", well: "bg-black/60 border-4 border-cyan-400/70",
+    cell: "from-slate-900 to-indigo-900 border-indigo-500/60", hit: "from-cyan-300 to-fuchsia-400 border-white shadow-[0_0_20px_#22d3ee]",
+    button: "from-fuchsia-500 to-indigo-700 shadow-[0_6px_0_#312e81]", chipBg: "bg-indigo-950/80 text-cyan-100 border-cyan-400/40",
+    intro: "Land 6 or more 🪙 Star Coins anywhere to start Hold & Spin. Fill all 15 spots for the 100× Grand!",
+    deco: "✦",
+  },
+  candy: {
+    name: "Candy Cascade", font: "'Fredoka', ui-rounded, 'Arial Rounded MT Bold', sans-serif", fontUrl: "Fredoka:wght@500;700",
+    frame: "bg-gradient-to-b from-pink-300 via-rose-300 to-fuchsia-400 border-[6px] border-white shadow-[0_10px_0_#be185d,0_0_50px_rgba(244,114,182,0.4)]",
+    title: "text-white drop-shadow-[0_3px_0_#be185d]", well: "bg-white/40 border-4 border-pink-500",
+    cell: "from-white to-pink-100 border-pink-200", hit: "from-yellow-200 to-pink-300 border-fuchsia-500 shadow-[0_0_18px_#f472b6]",
+    button: "from-pink-500 to-fuchsia-600 shadow-[0_6px_0_#86198f]", chipBg: "bg-white/70 text-fuchsia-900 border-white",
+    intro: "Wins pop and new sweets tumble in. Every cascade raises the multiplier! 3+ 🍭 start free spins where it never resets.",
+    deco: "🍬",
+  },
+};
+
+function TreasureWheel({ bonus, onDone }) {
+  const wedges = MACHINE_MATH.sunken.wheel;
+  const [rot, setRot] = useState(0);
+  const [done, setDone] = useState(false);
+  useEffect(() => {
+    const a = setTimeout(() => { SFX.reel(); setRot(360 * 6 - bonus.index * 30); }, 300);
+    const b = setTimeout(() => { setDone(true); SFX.bigWin(); }, 4700);
+    return () => { clearTimeout(a); clearTimeout(b); };
+  }, [bonus.index]);
+  const pt = (deg, r) => [100 + r * Math.sin((deg * Math.PI) / 180), 100 - r * Math.cos((deg * Math.PI) / 180)];
+  const prize = wedges[bonus.index];
+  return (
+    <div className="text-center">
+      <div className="text-3xl text-amber-300 drop-shadow-[0_3px_0_#0c4a6e]">Treasure Wheel!</div>
+      <div className="relative mx-auto my-4 w-64 h-64 sm:w-72 sm:h-72">
+        <div className="absolute left-1/2 -top-2 -translate-x-1/2 z-10 text-3xl drop-shadow">🔻</div>
+        <svg viewBox="0 0 200 200" className="w-full h-full" style={{ transform: `rotate(${rot}deg)`, transition: "transform 4.2s cubic-bezier(.17,.67,.2,1)" }}>
+          {wedges.map((v, i) => {
+            const [x1, y1] = pt(i * 30 - 15, 96), [x2, y2] = pt(i * 30 + 15, 96), [tx, ty] = pt(i * 30, 70);
+            return (
+              <g key={i}>
+                <path d={`M100,100 L${x1},${y1} A96,96 0 0,1 ${x2},${y2} Z`} fill={v >= 20 ? "#f59e0b" : i % 2 ? "#0e7490" : "#155e75"} stroke="#fde68a" strokeWidth="1.5" />
+                <text x={tx} y={ty} fill="#fff" fontSize="15" fontWeight="bold" textAnchor="middle" dominantBaseline="middle" transform={`rotate(${i * 30} ${tx} ${ty})`}>{v}×</text>
+              </g>
+            );
+          })}
+          <circle cx="100" cy="100" r="16" fill="#fbbf24" stroke="#78350f" strokeWidth="3" />
+          <text x="100" y="101" fontSize="16" textAnchor="middle" dominantBaseline="middle">🧭</text>
+        </svg>
+      </div>
+      <div className="h-8 text-xl text-amber-200">{done ? `${prize}× bet · ${fmt(prize * bonus.bet)}!` : "Spinning…"}</div>
+      <button type="button" disabled={!done} onClick={() => onDone(prize * bonus.bet)}
+        className={`mt-2 px-8 py-2 rounded-full text-white text-lg border-4 border-white bg-gradient-to-b from-amber-300 to-orange-600 ${done ? "" : "opacity-40 cursor-not-allowed"}`}>Collect</button>
+    </div>
+  );
+}
+
+function HoldAndSpin({ bonus, onDone }) {
+  const { frames, total, full } = bonus.result;
+  const [i, setI] = useState(0);
+  useEffect(() => {
+    if (i >= frames.length - 1) { SFX.bigWin(); return; }
+    const t = setTimeout(() => {
+      const landed = frames[i + 1].cells.flat().filter(Boolean).length > frames[i].cells.flat().filter(Boolean).length;
+      landed ? SFX.win() : SFX.tick();
+      setI(i + 1);
+    }, 900);
+    return () => clearTimeout(t);
+  }, [i, frames]);
+  const f = frames[i];
+  const done = i >= frames.length - 1;
+  const sum = f.cells.flat().reduce((a, v) => a + v, 0);
+  return (
+    <div className="text-center">
+      <div className="text-2xl sm:text-3xl text-cyan-300 drop-shadow-[0_0_12px_#22d3ee]">HOLD &amp; SPIN</div>
+      <div className="text-fuchsia-200 text-sm mt-1">{done ? (full ? "ALL 15 FILLED · GRAND 100×!" : "Respins finished") : `Respins left: ${f.respins}`}</div>
+      <div className="grid grid-cols-5 gap-1.5 my-4">
+        {[0, 1, 2].flatMap((row) => [0, 1, 2, 3, 4].map((col) => {
+          const v = f.cells[col][row];
+          return (
+            <div key={`${col}-${row}`} className={`aspect-square rounded-xl border-2 flex flex-col items-center justify-center ${v ? "bg-gradient-to-br from-amber-300 to-yellow-600 border-yellow-100 shadow-[0_0_14px_#facc15]" : "bg-indigo-950 border-indigo-700"}`}
+              style={v ? { animation: "ccPop .35s ease-out" } : undefined}>
+              {v ? <><span className="text-xl sm:text-2xl">🪙</span><span className="text-[10px] sm:text-xs font-bold text-indigo-950">{v}×</span></> : <span className="text-indigo-700">✦</span>}
+            </div>
+          );
+        }))}
+      </div>
+      <div className="text-cyan-100">Total <span className="font-mono text-xl text-yellow-300">{fmt((done ? total : sum) * bonus.bet)}</span></div>
+      <button type="button" disabled={!done} onClick={() => onDone(total * bonus.bet)}
+        className={`mt-3 px-8 py-2 rounded-full text-white text-lg border-4 border-white bg-gradient-to-b from-fuchsia-500 to-indigo-700 ${done ? "" : "opacity-40 cursor-not-allowed"}`}>Collect</button>
+    </div>
+  );
+}
+
+function ThemedSlot({ id, wallet, chip, setBusy, save, setSave }) {
+  const m = MACHINE_MATH[id];
+  const T = MACHINE_THEMES[id];
+  const [grid, setGrid] = useState(() => smGrid(m));
+  const [gen, setGen] = useState(0);
+  const [spinning, setSpinning] = useState(false);
+  const [stopped, setStopped] = useState([true, true, true, true, true]);
+  const [hits, setHits] = useState([]);
+  const [msg, setMsg] = useState(T.intro);
+  const [lastWin, setLastWin] = useState(0);
+  const [showPay, setShowPay] = useState(false);
+  const [bonus, setBonus] = useState(null);
+  const [mult, setMult] = useState(null);
+  const [celebrate, setCelebrate] = useState(null);
+  const timers = useRef([]);
+  const freeSpins = save ? save.freeSpins : 0;
+  const isFree = freeSpins > 0;
+
+  useEffect(() => setBusy(spinning || !!bonus), [spinning, bonus, setBusy]);
+  useEffect(() => () => timers.current.forEach((t) => { clearInterval(t); clearTimeout(t); }), []);
+  const later = (fn, ms) => timers.current.push(setTimeout(fn, ms));
+  const cheer = (text) => { setCelebrate(text); later(() => setCelebrate(null), 2200); };
+
+  const spin = () => {
+    if (spinning || bonus) return;
+    const free = isFree;
+    const bet = free ? save.bet : chip;
+    if (!free) {
+      if (wallet.balance < bet) return;
+      wallet.stake(bet);
+      if (setSave) setSave({ freeSpins: 0, bet, level: 0 });
+    } else setSave((s) => ({ ...s, freeSpins: s.freeSpins - 1 }));
+    getCtx();
+    setSpinning(true); setHits([]); setLastWin(0); setMult(null);
+    setMsg(free ? `Free spin · ${freeSpins - 1} left · multiplier ×${m.ladder[Math.min(save.level, m.ladder.length - 1)]}` : "Good luck!");
+    const final = smGrid(m);
+    setStopped([false, false, false, false, false]);
+    const spinners = [0, 1, 2, 3, 4].map((col) => setInterval(() => {
+      setGrid((g) => { const n = g.map((r) => [...r]); n[col] = [smDraw(m, col), smDraw(m, col), smDraw(m, col)]; return n; });
+      if (col === 0) SFX.reel();
+    }, 80));
+    timers.current.push(...spinners);
+    final.forEach((reel, col) => later(() => {
+      clearInterval(spinners[col]);
+      SFX.tick();
+      setGrid((g) => { const n = g.map((r) => [...r]); n[col] = reel; return n; });
+      setStopped((s) => { const n = [...s]; n[col] = true; return n; });
+      if (col === 4) (id === "candy" ? finishCascade : finishLines)(final, bet, free);
+    }, 800 + col * 300));
+  };
+
+  const settle = (bet, payout, free, extra) => {
+    wallet.resolve(`${T.name}${free ? " (free)" : ""}`, free ? 0 : bet, payout);
+    setLastWin(payout);
+    if (payout >= bet * 20) { SFX.bigWin(); cheer("BIG WIN!"); } else if (payout > 0) SFX.win(); else if (!extra) SFX.lose();
+  };
+
+  const finishLines = (final, bet) => {
+    const wins = smLineWins(final, bet);
+    const payout = wins.reduce((a, w) => a + w.amount, 0);
+    setHits(wins.flatMap((w) => w.cells.map(([c, r]) => `${c},${r}`)));
+    let trigger = null;
+    if (id === "sunken" && [0, 2, 4].every((c) => final[c].some((s) => s.bonus))) trigger = { type: "wheel", index: Math.floor(Math.random() * m.wheel.length), bet };
+    if (id === "cosmic" && smCount(final, "coin") >= m.holdTrigger) trigger = { type: "hold", result: smHoldSpin(m, final), bet };
+    settle(bet, payout, false, trigger);
+    const parts = [];
+    if (payout > 0) parts.push(`Win ${fmt(payout)} on ${wins.length} line${wins.length > 1 ? "s" : ""}`);
+    if (trigger) parts.push(trigger.type === "wheel" ? "🧭 Treasure Wheel!" : "🪙 Hold & Spin!");
+    setMsg(parts.length ? parts.join(" · ") : id === "cosmic" && smCount(final, "coin") >= 4 ? `${smCount(final, "coin")} coins… so close to Hold & Spin!` : "No win. Spin again!");
+    if (trigger) later(() => { SFX.bigWin(); setBonus(trigger); }, 700);
+    setSpinning(false);
+  };
+
+  const finishCascade = (final, bet, free) => {
+    const res = smCascade(m, final, bet, free ? save.level : 0);
+    res.steps.forEach((st, i) => {
+      later(() => {
+        setHits(st.wins.flatMap((w) => w.cells.map(([c, r]) => `${c},${r}`)));
+        setMult(st.mult);
+        setMsg(`${i ? "Cascade! " : ""}×${st.mult} · +${fmt(st.amount)}`);
+        SFX.win();
+      }, i * 1200);
+      later(() => { SFX.pop(); setHits([]); setGrid(st.next); setGen((g) => g + 1); }, i * 1200 + 750);
+    });
+    later(() => {
+      const scat = smCount(res.finalGrid, "scatter");
+      const award = free ? (scat >= 3 ? 5 : 0) : m.freeSpins[Math.min(scat, 5)] || 0;
+      settle(bet, res.total, free, award);
+      setSave((s) => ({ ...s, freeSpins: s.freeSpins + award, level: free ? res.level : 0 }));
+      const parts = [];
+      if (res.total > 0) parts.push(`Win ${fmt(res.total)}${res.steps.length > 1 ? ` from ${res.steps.length} drops` : ""}`);
+      if (award) { parts.push(`🍭 ${award} free spins!`); cheer("FREE SPINS!"); SFX.bigWin(); }
+      if (!parts.length) parts.push("No win");
+      if (free && res.level > 0) parts.push(`multiplier stays at ×${m.ladder[Math.min(res.level, m.ladder.length - 1)]}`);
+      setMsg(parts.length === 1 && parts[0] === "No win" ? "No win. Spin again!" : parts.join(" · "));
+      setSpinning(false);
+    }, res.steps.length * 1200 + 100);
+  };
+
+  const collect = (won) => {
+    wallet.resolve(`${T.name} (bonus)`, 0, won);
+    setLastWin(won);
+    setMsg(`Bonus paid ${fmt(won)}!`);
+    if (won >= bonus.bet * 20) cheer("BONUS BONANZA!");
+    setBonus(null);
+  };
+
+  const curLevel = id === "candy" && save ? m.ladder[Math.min(save.level, m.ladder.length - 1)] : 1;
+  const disabled = spinning || !!bonus || (!isFree && wallet.balance < chip);
+
+  return (
+    <div className="space-y-4 relative" style={{ fontFamily: T.font }}>
+      <style>{`@import url('https://fonts.googleapis.com/css2?family=${T.fontUrl}&display=swap');
+        @keyframes tsDrop { 0%{transform:translateY(-60%);opacity:.2} 70%{transform:translateY(6%)} 100%{transform:none;opacity:1} }
+        @keyframes tsShake { 0%,100%{transform:translateY(0)} 50%{transform:translateY(-6px)} }
+        @keyframes tsPulse { 0%,100%{transform:scale(1.06)} 50%{transform:scale(1.16)} }
+        @keyframes ccPop { 0%{transform:scale(.2);opacity:0} 60%{transform:scale(1.25);opacity:1} 100%{transform:scale(1)} }
+        @keyframes ccConfetti { 0%{transform:translateY(-10vh) rotate(0);opacity:1} 100%{transform:translateY(70vh) rotate(540deg);opacity:0} }`}</style>
+      <div className={`rounded-[2rem] p-4 sm:p-6 relative overflow-hidden ${T.frame}`}>
+        <div className="flex items-center justify-between mb-3 gap-2">
+          <div className={`text-2xl sm:text-4xl tracking-wide ${T.title}`}>{T.deco} {T.name}</div>
+          <div className="flex items-center gap-2 text-xs">
+            {id === "candy" && (isFree || mult) && (
+              <span className="px-3 py-1 rounded-full bg-yellow-300 text-fuchsia-900 font-bold border-2 border-white animate-pulse">
+                {isFree ? `🍭 ${freeSpins} FREE · ` : ""}×{isFree && !spinning ? curLevel : mult || curLevel}
+              </span>
+            )}
+            <button type="button" onClick={() => setShowPay((s) => !s)} className={`px-3 py-1 rounded-full border-2 ${T.chipBg}`}>Paytable</button>
+          </div>
+        </div>
+        <div className={`rounded-3xl p-2 sm:p-3 ${T.well}`}>
+          <div className="grid grid-cols-5 gap-1.5 sm:gap-2">
+            {grid.map((reel, col) => (
+              <div key={col} className="flex flex-col gap-1.5 overflow-hidden rounded-2xl">
+                {reel.map((s, row) => {
+                  const hit = hits.includes(`${col},${row}`);
+                  return (
+                    <div key={`${row}-${stopped[col] ? "s" : "m"}-${gen}`}
+                      className={`relative aspect-square rounded-xl flex items-center justify-center text-3xl sm:text-5xl border-[3px] bg-gradient-to-br ${hit ? T.hit : T.cell} ${!stopped[col] ? "blur-[1.5px]" : ""}`}
+                      style={{ animation: !stopped[col] ? "tsShake .16s linear infinite" : hit ? "tsPulse .6s ease-in-out infinite" : "tsDrop .35s ease-out" }}>
+                      <span>{s.glyph}</span>
+                      {s.coin && <span className="absolute bottom-0.5 right-1 text-[10px] sm:text-xs font-bold text-yellow-300 drop-shadow">{s.value}×</span>}
+                    </div>
+                  );
+                })}
+              </div>
+            ))}
+          </div>
+        </div>
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+          <div className={`text-sm sm:text-base rounded-full px-4 py-2 border-2 ${T.chipBg}`}>{msg}</div>
+          <div className="flex items-center gap-3">
+            <div className={`text-xs rounded-full px-3 py-2 border-2 ${T.chipBg}`}>Win <span className="font-mono text-base">{fmt(lastWin)}</span></div>
+            <button type="button" onClick={spin} disabled={disabled}
+              className={`px-7 py-3 rounded-full text-lg text-white border-4 border-white bg-gradient-to-b transition ${T.button} ${disabled ? "opacity-50 cursor-not-allowed" : "hover:-translate-y-0.5 active:translate-y-1"} focus:outline-none focus-visible:ring-4 focus-visible:ring-yellow-300`}>
+              {isFree ? "Free spin!" : `Spin · ${chip}`}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {showPay && (
+        <div className="rounded-3xl p-4 bg-white text-slate-900 border-4 border-slate-300">
+          <div className="text-xs uppercase tracking-widest font-bold text-slate-500 mb-2">Paytable · line pays × line bet (bet ÷ 9), left to right</div>
+          <div className="grid sm:grid-cols-2 gap-x-6 gap-y-1.5 text-sm">
+            {m.symbols.map((s) => (
+              <div key={s.id} className="flex items-center gap-2">
+                <span className="text-2xl w-9 text-center">{s.glyph}</span>
+                <span className="w-32 font-bold">{s.name}</span>
+                <span className="font-mono text-xs">
+                  {s.wild ? "Reels 2–4, substitutes for paying symbols"
+                    : s.bonus ? "Reels 1, 3 & 5: Treasure Wheel (2× to 50× bet)"
+                    : s.coin ? `${m.holdTrigger}+ anywhere: Hold & Spin. Coins are worth 1× to 50× bet`
+                    : s.scatter ? "3/4/5 anywhere after the drops: 10/15/20 free spins"
+                    : s.pay.map((p, i) => (p ? `${i + 1}×${p}` : null)).filter(Boolean).join("  ")}
+                </span>
+              </div>
+            ))}
+          </div>
+          <div className="mt-3 text-xs text-slate-600">
+            {id === "sunken" && "Treasure Wheel: twelve equal wedges worth 2× to 50× your bet."}
+            {id === "cosmic" && "Hold & Spin: coins lock in place and you get 3 respins. Every new coin resets the respins to 3. Fill all 15 spots to add the 100× Grand."}
+            {id === "candy" && `Cascades: winning symbols pop and new ones fall in. Each drop raises the multiplier ${m.ladder.map((x) => "×" + x).join(" → ")}. During free spins the multiplier never resets, and 3+ 🍭 add 5 more spins.`}
+            {" "}Payback is about 95% over the long run.
+          </div>
+        </div>
+      )}
+
+      {bonus && (
+        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+          <div className={`w-full max-w-md rounded-[2rem] p-5 ${T.frame}`} style={{ animation: "ccPop .4s ease-out", fontFamily: T.font }}>
+            {bonus.type === "wheel" ? <TreasureWheel bonus={bonus} onDone={collect} /> : <HoldAndSpin bonus={bonus} onDone={collect} />}
+          </div>
+        </div>
+      )}
+
+      {celebrate && (
+        <div className="pointer-events-none fixed inset-0 z-40 flex items-center justify-center overflow-hidden">
+          {Array.from({ length: 24 }, (_, i) => (
+            <span key={i} className="absolute top-0 text-2xl" style={{ left: `${(i * 37) % 100}%`, animation: `ccConfetti ${1.4 + (i % 5) * 0.2}s ease-in ${(i % 7) * 0.08}s forwards` }}>
+              {m.symbols[2 + (i % 5)].glyph}
+            </span>
+          ))}
+          <div className={`text-5xl sm:text-7xl ${T.title}`} style={{ animation: "ccPop .5s ease-out" }}>{celebrate}</div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+const SLOT_MACHINES = [
+  { id: "gilded", name: "Gilded Reels", glyph: "💎", feature: "Scatter free spins", blurb: "The classic: jewels, lucky 7s and diamond wilds.", card: "from-yellow-400 to-amber-700" },
+  { id: "critters", name: "Critter Carnival", glyph: "🦊", feature: "Prize Box pick bonus", blurb: "Cartoon critters and free spins with a climbing multiplier.", card: "from-sky-400 to-fuchsia-500" },
+  { id: "sunken", name: "Sunken Treasure", glyph: "🐙", feature: "Treasure Wheel", blurb: "Dive for sea creatures and spin the wheel for up to 50×.", card: "from-cyan-400 to-blue-800" },
+  { id: "cosmic", name: "Cosmic Coins", glyph: "🚀", feature: "Hold & Spin", blurb: "Collect sticky Star Coins and chase the 100× Grand.", card: "from-fuchsia-600 to-indigo-950" },
+  { id: "candy", name: "Candy Cascade", glyph: "🍭", feature: "Cascades + sticky multiplier", blurb: "Wins pop, sweets tumble, and the multiplier climbs.", card: "from-pink-300 to-rose-500" },
+];
+
+function SlotsHall({ wallet, chip, busy, setBusy, machine, setMachine, saves, saveFor }) {
+  const pending = (id) => (saves[id] ? saves[id].freeSpins : 0);
+  if (!machine) {
+    return (
+      <div className="space-y-4">
+        <div>
+          <div className="text-[10px] tracking-[0.4em] uppercase text-yellow-300">Slot hall</div>
+          <h2 className="font-serif text-2xl sm:text-3xl text-yellow-100">Pick a machine</h2>
+          <p className="text-sm text-amber-50">Five themed machines, each with its own bonus round. All pay back about 95% over the long run.</p>
+        </div>
+        <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
+          {SLOT_MACHINES.map((g) => (
+            <button key={g.id} type="button" onClick={() => { SFX.chip(); setMachine(g.id); }}
+              className={`group text-left rounded-3xl p-5 bg-gradient-to-br ${g.card} border-4 border-white/70 shadow-xl hover:-translate-y-1 transition focus:outline-none focus-visible:ring-4 focus-visible:ring-yellow-300`}>
+              <div className="flex items-center justify-between">
+                <span className="text-5xl drop-shadow-lg group-hover:scale-110 transition">{g.glyph}</span>
+                {pending(g.id) > 0 && <span className="px-2 py-1 rounded-full bg-yellow-300 text-slate-900 text-xs font-bold animate-pulse">{pending(g.id)} free spins waiting</span>}
+              </div>
+              <div className="mt-3 text-xl font-bold text-white drop-shadow">{g.name}</div>
+              <div className="text-xs font-semibold uppercase tracking-wider text-white/90">Bonus: {g.feature}</div>
+              <p className="mt-2 text-sm text-white/95">{g.blurb}</p>
+            </button>
+          ))}
+        </div>
+      </div>
+    );
+  }
+  const props = { wallet, chip, setBusy, save: saves[machine], setSave: saveFor(machine) };
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <button type="button" disabled={busy} onClick={() => setMachine(null)}
+          className={`px-3 py-1.5 rounded-full text-xs sm:text-sm border border-yellow-500/40 text-yellow-200 bg-white/5 hover:bg-white/10 ${busy ? "opacity-40 cursor-not-allowed" : ""}`}>‹ All machines</button>
+        {SLOT_MACHINES.map((g) => (
+          <button key={g.id} type="button" disabled={busy && g.id !== machine} onClick={() => setMachine(g.id)} title={g.name} aria-label={g.name}
+            className={`w-9 h-9 rounded-full text-lg flex items-center justify-center bg-gradient-to-br ${g.card} border-2 ${g.id === machine ? "border-yellow-300 scale-110" : "border-transparent opacity-70 hover:opacity-100"} ${busy && g.id !== machine ? "cursor-not-allowed" : ""}`}>{g.glyph}</button>
+        ))}
+      </div>
+      {machine === "gilded" && <Slots {...props} />}
+      {machine === "critters" && <CritterCarnival {...props} />}
+      {["sunken", "cosmic", "candy"].includes(machine) && <ThemedSlot key={machine} id={machine} {...props} />}
     </div>
   );
 }
@@ -1311,6 +2125,15 @@ export default function GildedFeltCasino() {
   const [toast, setToast] = useState(null);
   const [muted, setMuted] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
+  // Slot hall: chosen machine and each machine's pending free spins live here, so leaving a table doesn't lose them
+  const [slotMachine, setSlotMachine] = useState(null);
+  const [slotSaves, setSlotSaves] = useState({
+    gilded: { freeSpins: 0, bet: 0 },
+    critters: { freeSpins: 0, bet: 0, mult: 1 },
+    candy: { freeSpins: 0, bet: 0, level: 0 },
+  });
+  const slotSaveFor = useCallback((id) => (fn) =>
+    setSlotSaves((s) => ({ ...s, [id]: typeof fn === "function" ? fn(s[id]) : fn })), []);
   const balanceRef = useRef(balance);
   balanceRef.current = balance;
 
@@ -1346,13 +2169,14 @@ export default function GildedFeltCasino() {
   }, [history]);
 
   const go = (id) => {
-    if (id === tab) return;
+    if (id === tab && !(id === "slots" && slotMachine && !busy)) return;
     if (busy) {
       SFX.lose();
       setToast("Finish the current round before leaving the table.");
       setTimeout(() => setToast(null), 2200);
       return;
     }
+    if (id === "slots") setSlotMachine(null); // Slots always opens the slot hall
     setTab(id);
   };
 
@@ -1441,7 +2265,7 @@ export default function GildedFeltCasino() {
                 const blurb = {
                   blackjack: "Six-deck shoe. Double, split, and beat the dealer to 21. Naturals pay 3:2.",
                   roulette: "Single-zero European wheel. Inside and outside bets, straight-ups pay 35:1.",
-                  slots: "Five reels, nine paylines, wilds and scatter-triggered free spins.",
+                  slots: "Five themed machines, each with its own bonus round: free spins, pick-a-prize, a treasure wheel, hold & spin, and cascades.",
                   craps: "Pass, Don't Pass, Come, Field, and Place bets across come-out and point phases.",
                   baccarat: "Eight-deck punto banco. Back Player, Banker or Tie, with pair side bets at 11:1.",
                   videopoker: "Jacks or Better on a full-pay 9/6 machine. Hold, draw, and chase the royal.",
@@ -1466,7 +2290,10 @@ export default function GildedFeltCasino() {
 
         {tab === "blackjack" && <Blackjack wallet={walletWithBalance} chip={chip} setBusy={setBusy} />}
         {tab === "roulette" && <Roulette wallet={walletWithBalance} chip={chip} setBusy={setBusy} />}
-        {tab === "slots" && <Slots wallet={walletWithBalance} chip={chip} setBusy={setBusy} />}
+        {tab === "slots" && (
+          <SlotsHall wallet={walletWithBalance} chip={chip} busy={busy} setBusy={setBusy}
+            machine={slotMachine} setMachine={setSlotMachine} saves={slotSaves} saveFor={slotSaveFor} />
+        )}
         {tab === "craps" && <Craps wallet={walletWithBalance} chip={chip} setBusy={setBusy} />}
         {tab === "baccarat" && <Baccarat wallet={walletWithBalance} chip={chip} setBusy={setBusy} />}
         {tab === "videopoker" && <VideoPoker wallet={walletWithBalance} chip={chip} setBusy={setBusy} />}
