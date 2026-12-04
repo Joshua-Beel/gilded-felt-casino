@@ -25,6 +25,7 @@ const History = mkIcon("\u{1F559}"); const TrendingUp = mkIcon("\u{1F4C8}"); con
 const Coins = mkIcon("\u{1FA99}"); const RotateCcw = mkIcon("\u21BA"); const Play = mkIcon("\u25B6");
 const Volume2 = mkIcon("\u{1F50A}"); const VolumeX = mkIcon("\u{1F507}"); const X = mkIcon("\u2715");
 const Sparkles = mkIcon("\u2726"); const ChevronRight = mkIcon("\u203A"); const Lock = mkIcon("\u{1F512}");
+const Diamond = mkIcon("\u2666"); const Crown = mkIcon("\u{1F451}");
 
 
 /* ═══════════════════════════════════════════════════════════════
@@ -1792,6 +1793,340 @@ function Craps({ wallet, chip, setBusy }) {
 }
 
 /* ═══════════════════════════════════════════════════════════════
+   BACCARAT — Punto Banco, eight-deck shoe
+   ═══════════════════════════════════════════════════════════════ */
+const bacValue = (c) => (c.r === "A" ? 1 : ["10", "J", "Q", "K"].includes(c.r) ? 0 : parseInt(c.r, 10));
+const bacTotal = (cards) => cards.reduce((a, c) => a + bacValue(c), 0) % 10;
+const BAC_SPOTS = [
+  { k: "ppair", label: "Player Pair", pays: "11:1", mult: 11, cls: "from-sky-800/80 to-sky-950/80" },
+  { k: "player", label: "Player", pays: "1:1", mult: 1, cls: "from-sky-700/80 to-sky-900/80" },
+  { k: "tie", label: "Tie", pays: "8:1", mult: 8, cls: "from-emerald-700/80 to-emerald-900/80" },
+  { k: "banker", label: "Banker", pays: "0.95:1", mult: 0.95, cls: "from-red-700/80 to-red-900/80" },
+  { k: "bpair", label: "Banker Pair", pays: "11:1", mult: 11, cls: "from-red-800/80 to-red-950/80" },
+];
+
+// Standard tableau: returns whether the banker draws, given banker total and player's third card (or null if player stood)
+function bankerDraws(b, p3) {
+  if (p3 === null) return b <= 5;
+  const v = bacValue(p3);
+  if (b <= 2) return true;
+  if (b === 3) return v !== 8;
+  if (b === 4) return v >= 2 && v <= 7;
+  if (b === 5) return v >= 4 && v <= 7;
+  if (b === 6) return v === 6 || v === 7;
+  return false;
+}
+
+function Baccarat({ wallet, chip, setBusy }) {
+  const shoeRef = useRef(buildShoe(8));
+  const [bets, setBets] = useState({});
+  const [lastBets, setLastBets] = useState(null);
+  const [player, setPlayer] = useState([]);
+  const [banker, setBanker] = useState([]);
+  const [phase, setPhase] = useState("bet"); // bet | deal | done
+  const [outcome, setOutcome] = useState(null); // player | banker | tie
+  const [road, setRoad] = useState([]);
+  const [msg, setMsg] = useState("Back the Player, the Banker, or a Tie.");
+  const totalBet = Object.values(bets).reduce((a, b) => a + b, 0);
+
+  useEffect(() => { setBusy(phase === "deal"); }, [phase, setBusy]);
+
+  const draw = () => {
+    if (shoeRef.current.length < 30) shoeRef.current = buildShoe(8);
+    return shoeRef.current.pop();
+  };
+
+  const place = (k) => {
+    if (phase === "deal" || wallet.balance < totalBet + chip) return;
+    if (phase === "done") { setPlayer([]); setBanker([]); setOutcome(null); setPhase("bet"); }
+    SFX.chip();
+    setBets((b) => ({ ...b, [k]: (b[k] || 0) + chip }));
+  };
+  const clear = () => { if (phase !== "deal") setBets({}); };
+  const rebet = () => {
+    if (!lastBets) return;
+    const amt = Object.values(lastBets).reduce((a, b) => a + b, 0);
+    if (wallet.balance < amt) return;
+    SFX.chip();
+    setPlayer([]); setBanker([]); setOutcome(null); setPhase("bet");
+    setBets(lastBets);
+  };
+
+  const deal = () => {
+    if (phase === "deal" || totalBet <= 0 || wallet.balance < totalBet) return;
+    const wager = totalBet;
+    const placed = { ...bets };
+    wallet.stake(wager);
+    setLastBets(placed);
+    setPhase("deal");
+    setOutcome(null);
+    setMsg("Cards out.");
+
+    // Draw the whole coup up front, then reveal it card by card
+    const p = [draw()], b = [draw()];
+    p.push(draw()); b.push(draw());
+    const natural = bacTotal(p) >= 8 || bacTotal(b) >= 8;
+    let p3 = null;
+    if (!natural) {
+      if (bacTotal(p) <= 5) { p3 = draw(); p.push(p3); }
+      if (bankerDraws(bacTotal(b), p3)) b.push(draw());
+    }
+    const seq = [["p", 0], ["b", 0], ["p", 1], ["b", 1]];
+    if (p.length === 3) seq.push(["p", 2]);
+    if (b.length === 3) seq.push(["b", 2]);
+
+    setPlayer([]); setBanker([]);
+    seq.forEach(([who, i], n) => {
+      setTimeout(() => {
+        SFX.flip();
+        if (who === "p") setPlayer(p.slice(0, i + 1)); else setBanker(b.slice(0, i + 1));
+      }, 250 + n * (n >= 4 ? 700 : 380));
+    });
+    const revealDone = 250 + (seq.length - 1) * (seq.length > 4 ? 700 : 380) + 450;
+    setTimeout(() => settle(p, b, placed, wager, natural), revealDone);
+  };
+
+  const settle = (p, b, placed, wager, natural) => {
+    const pt = bacTotal(p), bt = bacTotal(b);
+    const result = pt > bt ? "player" : bt > pt ? "banker" : "tie";
+    const pPair = p[0].r === p[1].r, bPair = b[0].r === b[1].r;
+    let payout = 0;
+    for (const [k, amt] of Object.entries(placed)) {
+      const spot = BAC_SPOTS.find((s) => s.k === k);
+      const won = (k === "player" && result === "player") || (k === "banker" && result === "banker") ||
+        (k === "tie" && result === "tie") || (k === "ppair" && pPair) || (k === "bpair" && bPair);
+      if (won) payout += amt * (1 + spot.mult);
+      else if (result === "tie" && (k === "player" || k === "banker")) payout += amt; // main bets push on a tie
+    }
+    payout = Math.round(payout * 100) / 100;
+    wallet.resolve("Baccarat", wager, payout);
+    const net = payout - wager;
+    const head = result === "tie" ? `Tie at ${pt}` : `${result === "player" ? "Player" : "Banker"} wins ${Math.max(pt, bt)} over ${Math.min(pt, bt)}${natural ? " (natural)" : ""}`;
+    setMsg(`${head} · ${net > 0 ? `You win ${fmt(net)}` : net === 0 ? "Wager returned" : `Lost ${fmt(-net)}`}`);
+    if (net > 0) (net >= wager * 5 ? SFX.bigWin : SFX.win)(); else if (net === 0) SFX.push(); else SFX.lose();
+    setOutcome(result);
+    setRoad((r) => [result, ...r].slice(0, 30));
+    setBets({});
+    setPhase("done");
+  };
+
+  const Hand = ({ label, cards, side }) => {
+    const win = outcome === side || outcome === "tie";
+    return (
+      <div className={`flex-1 min-w-[150px] p-3 rounded-2xl border-2 transition ${win && phase === "done" ? "border-yellow-400 bg-yellow-400/10" : "border-yellow-500/20"}`}>
+        <div className="flex items-center justify-between text-xs uppercase tracking-widest text-amber-100 mb-2">
+          <span className={side === "player" ? "text-sky-300" : "text-red-300"}>{label}</span>
+          {cards.length > 0 && <span className="font-mono text-lg font-bold text-yellow-200">{bacTotal(cards)}</span>}
+        </div>
+        <div className="flex gap-2 justify-center min-h-[6rem]">
+          {cards.map((c, i) => (
+            <div key={i} className={i === 2 ? "rotate-90 origin-center mx-3" : ""}><PlayingCard card={c} /></div>
+          ))}
+        </div>
+      </div>
+    );
+  };
+
+  const roadColor = { player: "bg-sky-500", banker: "bg-red-500", tie: "bg-emerald-500" };
+
+  return (
+    <div className="space-y-4">
+      <div className="rounded-3xl p-4 sm:p-6 min-h-[420px] bg-[radial-gradient(ellipse_at_top,#0b6b4f,#064e3b_55%,#03302a)] border-4 border-yellow-600/50 shadow-inner relative">
+        <div className="text-center text-[10px] sm:text-xs tracking-[0.35em] uppercase text-amber-200">Punto Banco · Banker pays 19 to 20 · Tie pays 8 to 1</div>
+        <div className="mt-4 flex flex-wrap gap-3">
+          <Hand label="Player" cards={player} side="player" />
+          <Hand label="Banker" cards={banker} side="banker" />
+        </div>
+        <div className="mt-4 text-center text-yellow-100 text-sm font-medium min-h-[1.5rem]">{msg}</div>
+
+        <div className="mt-4 grid grid-cols-5 gap-2">
+          {BAC_SPOTS.map((s) => (
+            <button key={s.k} type="button" onClick={() => place(s.k)} disabled={phase === "deal"}
+              className={`relative rounded-xl p-2 sm:p-3 min-h-[84px] border-2 bg-gradient-to-b ${s.cls} transition hover:brightness-125 focus:outline-none focus-visible:ring-2 focus-visible:ring-yellow-300
+                ${["player", "banker", "tie"].includes(s.k) ? "border-yellow-500/60" : "border-yellow-500/25"}
+                ${phase === "done" && outcome === s.k ? "ring-4 ring-yellow-400" : ""}`}>
+              <div className={`font-serif tracking-wide text-yellow-100 ${["player", "banker", "tie"].includes(s.k) ? "text-sm sm:text-lg" : "text-[10px] sm:text-xs"}`}>{s.label}</div>
+              <div className="text-[10px] text-amber-200 font-mono">{s.pays}</div>
+              {bets[s.k] > 0 && (
+                <div className="absolute -top-2 -right-2 min-w-[28px] h-7 px-1 rounded-full bg-yellow-400 text-slate-950 text-[11px] font-bold flex items-center justify-center shadow-lg border-2 border-yellow-200">{fmt(bets[s.k])}</div>
+              )}
+            </button>
+          ))}
+        </div>
+
+        {road.length > 0 && (
+          <div className="mt-4 flex items-center gap-1 flex-wrap">
+            <span className="text-[10px] uppercase tracking-widest text-amber-200 mr-1">Road</span>
+            {road.map((r, i) => (
+              <span key={i} title={r} className={`w-4 h-4 rounded-full ${roadColor[r]} text-[8px] font-bold text-white flex items-center justify-center`}>{r[0].toUpperCase()}</span>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <Glass className="p-4 flex flex-wrap items-center justify-center gap-3">
+        <span className="text-sm text-amber-50">On table: <b className="font-mono text-yellow-300">{fmt(totalBet)}</b></span>
+        <GoldButton variant="dark" onClick={clear} disabled={phase === "deal" || totalBet === 0}>Clear</GoldButton>
+        <GoldButton variant="dark" onClick={rebet} disabled={phase === "deal" || !lastBets || totalBet > 0}><RotateCcw size={14} className="inline mr-1" />Rebet</GoldButton>
+        <GoldButton onClick={deal} disabled={phase === "deal" || totalBet <= 0 || wallet.balance < totalBet}>
+          <Play size={14} className="inline mr-1" />Deal
+        </GoldButton>
+      </Glass>
+    </div>
+  );
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   VIDEO POKER — Jacks or Better, single deck, 9/6 paytable
+   ═══════════════════════════════════════════════════════════════ */
+const VP_RANK = { "2": 2, "3": 3, "4": 4, "5": 5, "6": 6, "7": 7, "8": 8, "9": 9, "10": 10, J: 11, Q: 12, K: 13, A: 14 };
+const VP_PAYTABLE = [
+  { id: "royal", label: "Royal Flush", pay: [250, 500, 750, 1000, 4000] },
+  { id: "sflush", label: "Straight Flush", pay: [50, 100, 150, 200, 250] },
+  { id: "quads", label: "Four of a Kind", pay: [25, 50, 75, 100, 125] },
+  { id: "full", label: "Full House", pay: [9, 18, 27, 36, 45] },
+  { id: "flush", label: "Flush", pay: [6, 12, 18, 24, 30] },
+  { id: "straight", label: "Straight", pay: [4, 8, 12, 16, 20] },
+  { id: "trips", label: "Three of a Kind", pay: [3, 6, 9, 12, 15] },
+  { id: "twopair", label: "Two Pair", pay: [2, 4, 6, 8, 10] },
+  { id: "jacks", label: "Jacks or Better", pay: [1, 2, 3, 4, 5] },
+];
+
+function evalPoker(cards) {
+  const ranks = cards.map((c) => VP_RANK[c.r]).sort((a, b) => a - b);
+  const counts = {};
+  ranks.forEach((r) => { counts[r] = (counts[r] || 0) + 1; });
+  const groups = Object.entries(counts).map(([r, n]) => ({ r: +r, n })).sort((a, b) => b.n - a.n || b.r - a.r);
+  const flush = cards.every((c) => c.s === cards[0].s);
+  const unique = groups.length === 5;
+  const wheel = unique && ranks.join() === "2,3,4,5,14";
+  const straight = unique && (ranks[4] - ranks[0] === 4 || wheel);
+  if (straight && flush) return ranks[0] === 10 ? "royal" : "sflush";
+  if (groups[0].n === 4) return "quads";
+  if (groups[0].n === 3 && groups[1].n === 2) return "full";
+  if (flush) return "flush";
+  if (straight) return "straight";
+  if (groups[0].n === 3) return "trips";
+  if (groups[0].n === 2 && groups[1].n === 2) return "twopair";
+  if (groups[0].n === 2 && groups[0].r >= 11) return "jacks";
+  return null;
+}
+
+function VideoPoker({ wallet, chip, setBusy }) {
+  const [coins, setCoins] = useState(5);
+  const [hand, setHand] = useState([]);
+  const [held, setHeld] = useState([false, false, false, false, false]);
+  const [phase, setPhase] = useState("bet"); // bet | hold | done
+  const [result, setResult] = useState(null);
+  const [dealKey, setDealKey] = useState(0);
+  const [staked, setStaked] = useState(0);
+  const stakeRef = useRef({ coins: 0, value: 0 });
+  const [msg, setMsg] = useState("Choose your coins and deal.");
+  const deckRef = useRef([]);
+  const bet = coins * chip;
+
+  useEffect(() => { setBusy(phase === "hold"); }, [phase, setBusy]);
+
+  const deal = () => {
+    if (phase === "hold" || wallet.balance < bet) return;
+    wallet.stake(bet);
+    setStaked(bet);
+    stakeRef.current = { coins, value: chip };
+    deckRef.current = buildShoe(1);
+    const h = deckRef.current.splice(-5);
+    setHand(h);
+    setHeld([false, false, false, false, false]);
+    setResult(evalPoker(h));
+    setDealKey((k) => k + 1);
+    setPhase("hold");
+    setMsg("Tap cards to hold, then draw.");
+    for (let i = 0; i < 5; i++) setTimeout(SFX.flip, i * 90);
+  };
+
+  const toggle = (i) => {
+    if (phase !== "hold") return;
+    SFX.tick();
+    setHeld((h) => h.map((v, j) => (j === i ? !v : v)));
+  };
+
+  const drawCards = () => {
+    if (phase !== "hold") return;
+    const h = hand.map((c, i) => (held[i] ? c : deckRef.current.pop()));
+    held.forEach((hd, i) => { if (!hd) setTimeout(SFX.flip, i * 90); });
+    setHand(h);
+    setDealKey((k) => k + 1);
+    const r = evalPoker(h);
+    setResult(r);
+    const row = VP_PAYTABLE.find((p) => p.id === r);
+    const { coins: n, value } = stakeRef.current;
+    const payout = row ? row.pay[n - 1] * value : 0;
+    wallet.resolve("Video Poker", staked, payout);
+    const net = payout - staked;
+    setMsg(row ? `${row.label}! ${net > 0 ? `You win ${fmt(net)}.` : "Wager returned."}` : "No win. Deal again.");
+    setTimeout(() => {
+      if (!row) SFX.lose(); else if (net === 0) SFX.push(); else (r === "royal" || r === "sflush" || r === "quads" ? SFX.bigWin : SFX.win)();
+    }, 300);
+    setPhase("done");
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="rounded-3xl p-4 sm:p-6 bg-[radial-gradient(ellipse_at_top,#1e293b,#0f172a_60%,#020617)] border-4 border-yellow-600/50 shadow-inner">
+        <div className="text-center text-[10px] sm:text-xs tracking-[0.35em] uppercase text-amber-200 mb-3">Jacks or Better · 9/6 full pay</div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-[11px] sm:text-sm font-mono tabular-nums border-collapse">
+            <tbody>
+              {VP_PAYTABLE.map((p) => {
+                const hit = phase === "done" && result === p.id;
+                return (
+                  <tr key={p.id} className={`${hit ? "bg-yellow-400 text-slate-950 font-bold" : "text-yellow-100"}`}>
+                    <td className="py-0.5 px-2 font-sans whitespace-nowrap">{p.label}</td>
+                    {p.pay.map((v, i) => (
+                      <td key={i} className={`text-right px-2 ${!hit && i + 1 === coins ? "bg-red-900/60 text-yellow-200" : ""}`}>{v}</td>
+                    ))}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+
+        <div className="mt-5 flex justify-center gap-2 sm:gap-3" key={dealKey}>
+          {(hand.length ? hand : Array(5).fill(null)).map((c, i) => (
+            <button key={i} type="button" onClick={() => toggle(i)} disabled={phase !== "hold"}
+              className={`flex flex-col items-center gap-1 rounded-xl p-1 transition focus:outline-none focus-visible:ring-2 focus-visible:ring-yellow-300 ${held[i] ? "-translate-y-2" : ""}`}
+              aria-label={c ? `${c.r}${c.s}${held[i] ? " held" : ""}` : "card"}>
+              <PlayingCard card={c} hidden={!c} delay={held[i] ? 0 : i * 90} />
+              <span className={`text-[10px] font-bold tracking-widest h-4 ${held[i] ? "text-yellow-300" : "text-transparent"}`}>HELD</span>
+            </button>
+          ))}
+        </div>
+        <div className="mt-3 text-center text-yellow-100 text-sm font-medium min-h-[1.5rem]">
+          {phase === "hold" && result ? <span className="text-amber-200">Dealt: {VP_PAYTABLE.find((p) => p.id === result).label}. </span> : null}{msg}
+        </div>
+      </div>
+
+      <Glass className="p-4 flex flex-wrap items-center justify-center gap-3">
+        <div className="flex items-center gap-1">
+          <span className="text-xs uppercase tracking-widest text-amber-200 mr-1">Coins</span>
+          {[1, 2, 3, 4, 5].map((n) => (
+            <button key={n} type="button" disabled={phase === "hold"} onClick={() => { SFX.chip(); setCoins(n); }}
+              className={`w-8 h-8 rounded-lg text-sm font-bold border transition ${coins === n ? "bg-yellow-400 text-slate-950 border-yellow-200" : "bg-slate-800 text-yellow-200 border-yellow-500/30 hover:bg-slate-700"} ${phase === "hold" ? "opacity-40" : ""}`}>{n}</button>
+          ))}
+        </div>
+        <span className="text-sm text-amber-50">Bet: <b className="font-mono text-yellow-300">{fmt(phase === "hold" ? staked : bet)}</b> <span className="text-xs text-amber-200">({chip}/coin)</span></span>
+        {phase === "hold" ? (
+          <GoldButton onClick={drawCards}>Draw</GoldButton>
+        ) : (
+          <GoldButton onClick={deal} disabled={wallet.balance < bet}><Play size={14} className="inline mr-1" />Deal</GoldButton>
+        )}
+      </Glass>
+      {coins < 5 && phase !== "hold" && <div className="text-center text-xs text-amber-200">Play 5 coins to qualify for the 4,000-coin royal flush bonus.</div>}
+    </div>
+  );
+}
+
+/* ═══════════════════════════════════════════════════════════════
    APP SHELL — wallet, lobby, navigation
    ═══════════════════════════════════════════════════════════════ */
 const GAMES = [
@@ -1800,6 +2135,8 @@ const GAMES = [
   { id: "roulette", label: "Roulette", icon: CircleDot },
   { id: "slots", label: "Slots", icon: Cherry },
   { id: "craps", label: "Craps", icon: Dices },
+  { id: "baccarat", label: "Baccarat", icon: Diamond },
+  { id: "videopoker", label: "Video Poker", icon: Crown },
 ];
 
 function GildedFeltCasino() {
@@ -1931,7 +2268,7 @@ function GildedFeltCasino() {
               
               <div className="text-[10px] tracking-[0.4em] uppercase text-yellow-300">Private gaming floor</div>
               <h1 className="font-serif text-3xl sm:text-5xl text-yellow-100 mt-2 leading-tight">Take a seat.<br /><span className="text-yellow-400">The house is open.</span></h1>
-              <p className="mt-3 text-sm text-amber-50 max-w-lg">Four tables, one bankroll. Chips carry between games; every wager is logged in your ledger.</p>
+              <p className="mt-3 text-sm text-amber-50 max-w-lg">Six tables, one bankroll. Chips carry between games; every wager is logged in your ledger.</p>
               <div className="mt-6 grid grid-cols-2 sm:grid-cols-4 gap-3">
                 {[
                   { l: "Total gambled", v: fmt(stats.gambled), i: Coins },
@@ -1954,6 +2291,8 @@ function GildedFeltCasino() {
                   roulette: "Single-zero European wheel. Inside and outside bets, straight-ups pay 35:1.",
                   slots: "Five themed machines, each with its own bonus round: free spins, pick-a-prize, a treasure wheel, hold & spin, and cascades.",
                   craps: "Pass, Don't Pass, Come, Field, and Place bets across come-out and point phases.",
+                  baccarat: "Eight-deck punto banco. Back Player, Banker or Tie, with pair side bets at 11:1.",
+                  videopoker: "Jacks or Better on a full-pay 9/6 machine. Hold, draw, and chase the royal.",
                 }[g.id];
                 return (
                   <button key={g.id} type="button" onClick={() => go(g.id)}
@@ -1980,6 +2319,8 @@ function GildedFeltCasino() {
             machine={slotMachine} setMachine={setSlotMachine} saves={slotSaves} saveFor={slotSaveFor} />
         )}
         {tab === "craps" && <Craps wallet={walletWithBalance} chip={chip} setBusy={setBusy} />}
+        {tab === "baccarat" && <Baccarat wallet={walletWithBalance} chip={chip} setBusy={setBusy} />}
+        {tab === "videopoker" && <VideoPoker wallet={walletWithBalance} chip={chip} setBusy={setBusy} />}
       </main>
 
       {/* History drawer */}
