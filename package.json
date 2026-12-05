@@ -1,0 +1,12 @@
+{
+  "name": "gilded-felt-casino",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "sync": "node scripts/sync-index.mjs",
+    "test": "node scripts/sync-index.mjs --check && node --test tests/*.test.mjs"
+  },
+  "devDependencies": {
+    "@babel/standalone": "7.22.5"
+  }
+}

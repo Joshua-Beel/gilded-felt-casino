@@ -100,6 +100,7 @@ const CHIP_STYLE = {
   100: "from-slate-800 to-black text-yellow-300 border-slate-500",
   500: "from-purple-600 to-purple-900 text-yellow-200 border-purple-300",
 };
+const cents = (x) => Math.round(x * 100) / 100;
 const fmt = (n) => n.toLocaleString(undefined, { maximumFractionDigits: 2 });
 const now = () => new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 
@@ -511,13 +512,25 @@ function RouletteWheel({ spinning, winner, onDone }) {
   return <canvas ref={canvasRef} width={360} height={360} className="w-full max-w-[360px] mx-auto drop-shadow-2xl rounded-full" />;
 }
 
-function Roulette({ wallet, chip, setBusy }) {
-  const [bets, setBets] = useState({});
+// Total returned to the player (stakes included) for a set of bets on winning number n
+function roulettePayout(bets, n) {
+  let payout = 0;
+  for (const [k, amt] of Object.entries(bets)) {
+    const m = rouletteWins(k, n);
+    if (m > 0) payout += amt * (m + 1);
+  }
+  return payout;
+}
+
+function Roulette({ wallet, chip, setBusy, save, setSave }) {
+  // Chips on the layout and the recent numbers live in the app shell, so they survive leaving the table
+  const { bets, last } = save;
+  const setBets = (fn) => setSave((s) => ({ ...s, bets: typeof fn === "function" ? fn(s.bets) : fn }));
   const [spinning, setSpinning] = useState(false);
   const [winner, setWinner] = useState(null);
-  const [last, setLast] = useState([]);
   const [msg, setMsg] = useState("Tap the layout to place chips.");
   const totalBet = Object.values(bets).reduce((a, b) => a + b, 0);
+  const spinRef = useRef(null); // { bets, total } locked in when the wheel starts
 
   useEffect(() => setBusy(spinning), [spinning, setBusy]);
 
@@ -532,27 +545,26 @@ function Roulette({ wallet, chip, setBusy }) {
   const spin = () => {
     if (spinning || totalBet === 0) return;
     const n = Math.floor(Math.random() * 37);
+    spinRef.current = { bets, total: totalBet, n };
     setWinner(n);
     setSpinning(true);
     setMsg("No more bets.");
   };
+  // Settles exactly once per spin: side effects run here, never inside a state updater
   const onDone = useCallback(() => {
+    const round = spinRef.current;
+    spinRef.current = null;
     setSpinning(false);
-    setBets((b) => {
-      let payout = 0;
-      for (const [k, amt] of Object.entries(b)) {
-        const m = rouletteWins(k, winner);
-        if (m > 0) payout += amt * (m + 1);
-      }
-      wallet.resolve("Roulette", totalBet, payout);
-      const net = payout - totalBet;
-      setMsg(`${winner} ${numColor(winner)} · ${net > 0 ? `You win ${fmt(net)}` : net === 0 ? "Break even" : `Lost ${fmt(-net)}`}`);
-      if (net > 0) (net >= totalBet * 5 ? SFX.bigWin : SFX.win)(); else SFX.lose();
-      setLast((l) => [winner, ...l].slice(0, 12));
-      return {};
-    });
+    if (!round) return;
+    const { bets: placed, total, n } = round;
+    const payout = roulettePayout(placed, n);
+    wallet.resolve("Roulette", total, payout);
+    const net = payout - total;
+    setMsg(`${n} ${numColor(n)} · ${net > 0 ? `You win ${fmt(net)}` : net === 0 ? "Break even" : `Lost ${fmt(-net)}`}`);
+    if (net > 0) (net >= total * 5 ? SFX.bigWin : SFX.win)(); else SFX.lose();
+    setSave((s) => ({ ...s, bets: {}, last: [n, ...(s.last || [])].slice(0, 12) }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [winner, totalBet]);
+  }, []);
 
   const Cell = ({ k, label, cls = "", span = "" }) => (
     <button
@@ -577,7 +589,7 @@ function Roulette({ wallet, chip, setBusy }) {
       <div className="space-y-3">
         <RouletteWheel spinning={spinning} winner={winner} onDone={onDone} />
         <div className="flex justify-center gap-1 flex-wrap">
-          {last.map((n, i) => (
+          {(last || []).map((n, i) => (
             <span key={i} className={`w-7 h-7 rounded-full text-xs font-bold flex items-center justify-center ${numCls(n)} ${i === 0 ? "ring-2 ring-yellow-300" : "opacity-70"}`}>{n}</span>
           ))}
         </div>
@@ -649,6 +661,7 @@ const PAYLINES = [
   [0, 0, 1, 2, 2], [2, 2, 1, 0, 0],
   [1, 0, 0, 0, 1], [1, 2, 2, 2, 1],
 ];
+const WILD_SYM = SYMBOLS[0];
 const totalWeight = SYMBOLS.reduce((a, s) => a + s.weight, 0);
 const randSym = () => {
   let r = Math.random() * totalWeight;
@@ -668,8 +681,13 @@ function evaluateSlots(grid, lineBet) {
     if (!base || base.scatter) return;
     let count = 0;
     for (const s of syms) { if (s.id === base.id || s.wild) count++; else break; }
-    const mult = base.pay[count - 1] || 0;
-    if (mult > 0) wins.push({ line: li, count, amount: mult * lineBet, symbol: base });
+    let mult = base.pay[count - 1] || 0, sym = base, n = count;
+    // A run of wilds at the start pays as wilds when that beats the symbol they substitute for
+    let wildRun = 0;
+    while (wildRun < syms.length && syms[wildRun].wild) wildRun++;
+    const wildMult = wildRun ? WILD_SYM.pay[wildRun - 1] || 0 : 0;
+    if (wildMult > mult) { mult = wildMult; sym = WILD_SYM; n = wildRun; }
+    if (mult > 0) wins.push({ line: li, count: n, amount: mult * lineBet, symbol: sym });
   });
   const scatters = grid.flat().filter((s) => s.scatter).length;
   return { wins, scatters };
@@ -919,8 +937,9 @@ function CritterCarnival({ wallet, chip, setBusy, save, setSave }) {
     if (payout >= bet * 20) { SFX.bigWin(); cheer("MEGA WIN!"); }
     else if (r.freeSpins) { SFX.bigWin(); cheer("FREE SPINS!"); }
     else if (payout > 0) SFX.win();
-    if (r.bonus) later(() => { SFX.bigWin(); setBonus({ tiles: ccShuffle(CC_PICK_TILES), opened: [], total: 0, done: false, bet }); }, 700);
-    setSpinning(false);
+    // Keep the machine locked (spinning) until the bonus is on screen, so it can't be skipped or overwritten
+    if (r.bonus) later(() => { SFX.bigWin(); setBonus({ tiles: ccShuffle(CC_PICK_TILES), opened: [], total: 0, done: false, bet }); setSpinning(false); }, 700);
+    else setSpinning(false);
   };
 
   const pick = (i) => {
@@ -1409,8 +1428,9 @@ function ThemedSlot({ id, wallet, chip, setBusy, save, setSave }) {
     if (payout > 0) parts.push(`Win ${fmt(payout)} on ${wins.length} line${wins.length > 1 ? "s" : ""}`);
     if (trigger) parts.push(trigger.type === "wheel" ? "🧭 Treasure Wheel!" : "🪙 Hold & Spin!");
     setMsg(parts.length ? parts.join(" · ") : id === "cosmic" && smCount(final, "coin") >= 4 ? `${smCount(final, "coin")} coins… so close to Hold & Spin!` : "No win. Spin again!");
-    if (trigger) later(() => { SFX.bigWin(); setBonus(trigger); }, 700);
-    setSpinning(false);
+    // Keep the machine locked (spinning) until the bonus is on screen, so it can't be skipped or overwritten
+    if (trigger) later(() => { SFX.bigWin(); setBonus(trigger); setSpinning(false); }, 700);
+    else setSpinning(false);
   };
 
   const finishCascade = (final, bet, free) => {
@@ -1620,15 +1640,95 @@ function Die({ v, rolling }) {
   );
 }
 
-function Craps({ wallet, chip, setBusy }) {
-  const [point, setPoint] = useState(null);
+const CRAPS_EMPTY = { pass: 0, dontPass: 0, come: 0, field: 0, place: {}, comePoints: {} };
+
+// Settles one roll. Pure: returns the new bets and point plus what this roll paid.
+// wager = money that left the table this roll (won or lost); payout = money returned to the player.
+// Place bets are off on the come-out and stay up after they win (only the winnings are paid).
+function crapsRoll(bets, point, t) {
+  const b = { ...bets, place: { ...bets.place }, comePoints: { ...bets.comePoints } };
+  let wager = 0, payout = 0;
+  const notes = [];
+  const win = (amt, mult, label) => { wager += amt; payout += amt * (1 + mult); notes.push(`${label} +${fmt(cents(amt * mult))}`); };
+  const lose = (amt, label) => { wager += amt; notes.push(`${label} −${fmt(amt)}`); };
+  const winStays = (amt, mult, label) => { payout += amt * mult; notes.push(`${label} +${fmt(cents(amt * mult))} (stays up)`); };
+
+  // Field — one-roll
+  if (b.field) { const m = FIELD_PAY(t); if (m) win(b.field, m, "Field"); else lose(b.field, "Field"); b.field = 0; }
+
+  let newPoint = point;
+  if (point === null) {
+    // come-out: established Come bets work, place bets are off
+    if (t === 7) {
+      for (const [k, v] of Object.entries(b.comePoints)) if (v) lose(v, `Come ${k}`);
+      b.comePoints = {};
+    } else if (b.comePoints[t]) { win(b.comePoints[t], 1, `Come ${t}`); delete b.comePoints[t]; }
+    if (t === 7 || t === 11) {
+      if (b.pass) { win(b.pass, 1, "Pass"); b.pass = 0; }
+      if (b.dontPass) { lose(b.dontPass, "Don't Pass"); b.dontPass = 0; }
+      notes.unshift(`Natural ${t}`);
+    } else if (t === 2 || t === 3 || t === 12) {
+      if (b.pass) { lose(b.pass, "Pass"); b.pass = 0; }
+      if (b.dontPass) {
+        if (t === 12) { notes.push("Don't Pass pushes on 12"); }
+        else { win(b.dontPass, 1, "Don't Pass"); b.dontPass = 0; }
+      }
+      notes.unshift(`Craps ${t}`);
+    } else {
+      newPoint = t;
+      notes.unshift(`Point set: ${t}`);
+    }
+  } else {
+    // point phase
+    if (t === point) {
+      if (b.pass) { win(b.pass, 1, "Pass"); b.pass = 0; }
+      if (b.dontPass) { lose(b.dontPass, "Don't Pass"); b.dontPass = 0; }
+      newPoint = null;
+      notes.unshift(`Point ${t} made!`);
+    } else if (t === 7) {
+      if (b.pass) { lose(b.pass, "Pass"); b.pass = 0; }
+      if (b.dontPass) { win(b.dontPass, 1, "Don't Pass"); b.dontPass = 0; }
+      for (const [k, v] of Object.entries(b.place)) if (v) lose(v, `Place ${k}`);
+      b.place = {};
+      for (const [k, v] of Object.entries(b.comePoints)) if (v) lose(v, `Come ${k}`);
+      b.comePoints = {};
+      newPoint = null;
+      notes.unshift("Seven out");
+    }
+    if (t !== 7) {
+      if (b.place[t]) winStays(b.place[t], PLACE_ODDS[t], `Place ${t}`);
+      if (b.comePoints[t]) { win(b.comePoints[t], 1, `Come ${t}`); delete b.comePoints[t]; }
+    }
+    // Come bet resolves like its own come-out
+    if (b.come) {
+      if (t === 7 || t === 11) { win(b.come, 1, "Come"); }
+      else if (t === 2 || t === 3 || t === 12) { lose(b.come, "Come"); }
+      else { b.comePoints[t] = (b.comePoints[t] || 0) + b.come; notes.push(`Come bet moves to ${t}`); }
+      b.come = 0;
+    }
+  }
+  return { bets: b, point: newPoint, wager, payout: cents(payout), notes };
+}
+
+// What "Take down" may return. Pass (once a point is set) and Come bets that have moved to a number
+// are contract bets and stay until they win or lose.
+function crapsTakeDown(bets, point) {
+  const keep = { ...CRAPS_EMPTY, place: {}, comePoints: { ...bets.comePoints } };
+  if (point !== null) keep.pass = bets.pass;
+  const total = (x) => x.pass + x.dontPass + x.come + x.field +
+    Object.values(x.place).reduce((a, v) => a + v, 0) + Object.values(x.comePoints).reduce((a, v) => a + v, 0);
+  return { keep, refund: total(bets) - total(keep) };
+}
+
+function Craps({ wallet, chip, setBusy, save, setSave }) {
+  const { bets, point, log } = save;
+  const setTable = (patch) => setSave((s) => ({ ...s, ...(typeof patch === "function" ? patch(s) : patch) }));
   const [dice, setDice] = useState([3, 4]);
   const [rolling, setRolling] = useState(false);
-  const [bets, setBets] = useState({ pass: 0, dontPass: 0, come: 0, field: 0, place: {}, comePoints: {} });
-  const [msg, setMsg] = useState("Come-out roll. Pass Line wins on 7 or 11.");
-  const [log, setLog] = useState([]);
+  const [msg, setMsg] = useState(point ? `Point is ${point}.` : "Come-out roll. Pass Line wins on 7 or 11.");
   const onTable = bets.pass + bets.dontPass + bets.come + bets.field +
     Object.values(bets.place).reduce((a, b) => a + b, 0) + Object.values(bets.comePoints).reduce((a, b) => a + b, 0);
+  const removable = crapsTakeDown(bets, point).refund;
 
   useEffect(() => setBusy(rolling), [rolling, setBusy]);
 
@@ -1639,11 +1739,11 @@ function Craps({ wallet, chip, setBusy }) {
     if (key === "come" && point === null) return;
     SFX.chip();
     wallet.stake(chip);
-    setBets((b) => {
-      const n = { ...b, place: { ...b.place }, comePoints: { ...b.comePoints } };
+    setTable((s) => {
+      const n = { ...s.bets, place: { ...s.bets.place }, comePoints: { ...s.bets.comePoints } };
       if (key === "place") n.place[sub] = (n.place[sub] || 0) + chip;
       else n[key] += chip;
-      return n;
+      return { bets: n };
     });
   };
 
@@ -1660,76 +1760,22 @@ function Craps({ wallet, chip, setBusy }) {
   };
 
   const resolve = (t) => {
-    const b = { ...bets, place: { ...bets.place }, comePoints: { ...bets.comePoints } };
-    let wager = 0, payout = 0;
-    const notes = [];
-    const win = (amt, mult, label) => { wager += amt; payout += amt * (1 + mult); notes.push(`${label} +${fmt(amt * mult)}`); };
-    const lose = (amt, label) => { wager += amt; notes.push(`${label} −${fmt(amt)}`); };
-
-    // Field — one-roll
-    if (b.field) { const m = FIELD_PAY(t); if (m) win(b.field, m, "Field"); else lose(b.field, "Field"); b.field = 0; }
-
-    let newPoint = point;
-    if (point === null) {
-      // come-out
-      if (t === 7 || t === 11) {
-        if (b.pass) { win(b.pass, 1, "Pass"); b.pass = 0; }
-        if (b.dontPass) { lose(b.dontPass, "Don't Pass"); b.dontPass = 0; }
-        notes.unshift(`Natural ${t}`);
-      } else if (t === 2 || t === 3 || t === 12) {
-        if (b.pass) { lose(b.pass, "Pass"); b.pass = 0; }
-        if (b.dontPass) {
-          if (t === 12) { notes.push("Don't Pass pushes on 12"); }
-          else { win(b.dontPass, 1, "Don't Pass"); b.dontPass = 0; }
-        }
-        notes.unshift(`Craps ${t}`);
-      } else {
-        newPoint = t;
-        notes.unshift(`Point set: ${t}`);
-      }
-    } else {
-      // point phase
-      if (t === point) {
-        if (b.pass) { win(b.pass, 1, "Pass"); b.pass = 0; }
-        if (b.dontPass) { lose(b.dontPass, "Don't Pass"); b.dontPass = 0; }
-        newPoint = null;
-        notes.unshift(`Point ${t} made!`);
-      } else if (t === 7) {
-        if (b.pass) { lose(b.pass, "Pass"); b.pass = 0; }
-        if (b.dontPass) { win(b.dontPass, 1, "Don't Pass"); b.dontPass = 0; }
-        for (const [k, v] of Object.entries(b.place)) if (v) lose(v, `Place ${k}`);
-        b.place = {};
-        for (const [k, v] of Object.entries(b.comePoints)) if (v) lose(v, `Come ${k}`);
-        b.comePoints = {};
-        newPoint = null;
-        notes.unshift("Seven out");
-      } else {
-        if (b.place[t]) win(b.place[t], PLACE_ODDS[t], `Place ${t}`), (b.place[t] = 0);
-        if (b.comePoints[t]) { win(b.comePoints[t], 1, `Come ${t}`); b.comePoints[t] = 0; }
-      }
-      // Come bet resolves like its own come-out
-      if (b.come) {
-        if (t === 7 || t === 11) { win(b.come, 1, "Come"); }
-        else if (t === 2 || t === 3 || t === 12) { lose(b.come, "Come"); }
-        else { b.comePoints[t] = (b.comePoints[t] || 0) + b.come; notes.push(`Come bet moves to ${t}`); }
-        b.come = 0;
-      }
-    }
-    // Place bets are off on come-out by convention: they stay untouched above when point===null
-    setBets(b);
-    setPoint(newPoint);
-    wallet.resolve("Craps", wager, payout);
-    const net = payout - wager;
-    if (wager > 0) { if (net > 0) (net >= wager ? SFX.bigWin : SFX.win)(); else if (net < 0) SFX.lose(); else SFX.push(); }
-    setMsg(`Rolled ${t}. ${notes.join(" · ")}`);
-    setLog((l) => [t, ...l].slice(0, 10));
+    const r = crapsRoll(bets, point, t);
+    setTable((s) => ({ bets: r.bets, point: r.point, log: [t, ...(s.log || [])].slice(0, 10) }));
+    if (r.wager > 0 || r.payout > 0) wallet.resolve("Craps", r.wager, r.payout);
+    const net = r.payout - r.wager;
+    if (r.wager > 0 || r.payout > 0) { if (net > 0) (net >= r.wager && r.wager > 0 ? SFX.bigWin : SFX.win)(); else if (net < 0) SFX.lose(); else SFX.push(); }
+    setMsg(`Rolled ${t}. ${r.notes.join(" · ")}`);
     setRolling(false);
   };
 
   const clearAll = () => {
     if (rolling) return;
-    wallet.refund(onTable);
-    setBets({ pass: 0, dontPass: 0, come: 0, field: 0, place: {}, comePoints: {} });
+    const { keep, refund } = crapsTakeDown(bets, point);
+    if (!refund) return;
+    wallet.refund(refund);
+    setTable({ bets: keep });
+    setMsg(point !== null && (keep.pass || Object.keys(keep.comePoints).length) ? "Bets taken down. Pass and Come bets on a number stay until they win or lose." : "Bets taken down.");
   };
 
   const Spot = ({ label, amt, onClick, cls = "", disabled }) => (
@@ -1778,13 +1824,13 @@ function Craps({ wallet, chip, setBusy }) {
         </div>
         <div className="mt-4 text-sm text-yellow-100 min-h-[1.5rem]">{msg}</div>
         <div className="mt-2 flex gap-1 flex-wrap">
-          {log.map((t, i) => <span key={i} className={`w-7 h-7 rounded text-xs font-bold flex items-center justify-center ${t === 7 ? "bg-red-700 text-white" : "bg-white/10 text-yellow-100"}`}>{t}</span>)}
+          {(log || []).map((t, i) => <span key={i} className={`w-7 h-7 rounded text-xs font-bold flex items-center justify-center ${t === 7 ? "bg-red-700 text-white" : "bg-white/10 text-yellow-100"}`}>{t}</span>)}
         </div>
       </div>
       <Glass className="p-4 flex flex-wrap items-center justify-between gap-3">
         <span className="text-xs text-amber-50">On table: <b className="font-mono text-yellow-300">{fmt(onTable)}</b></span>
         <div className="flex gap-2">
-          <GoldButton variant="dark" onClick={clearAll} disabled={rolling || onTable === 0}>Take down all</GoldButton>
+          <GoldButton variant="dark" onClick={clearAll} disabled={rolling || removable === 0}>Take down bets</GoldButton>
           <GoldButton onClick={roll} disabled={rolling || onTable === 0}><Dices size={14} className="inline mr-1" />Roll</GoldButton>
         </div>
       </Glass>
@@ -2139,27 +2185,77 @@ const GAMES = [
   { id: "videopoker", label: "Video Poker", icon: Crown },
 ];
 
+// Saved to localStorage so the bankroll, ledger, chips left on the roulette/craps layouts and pending free spins
+// survive a reload. A hand in progress at blackjack, baccarat or video poker is not saved: reloading mid-hand forfeits it.
+const SAVE_KEY = "gilded-felt-casino:v1";
+const DEFAULT_SLOT_SAVES = {
+  gilded: { freeSpins: 0, bet: 0 },
+  critters: { freeSpins: 0, bet: 0, mult: 1 },
+  candy: { freeSpins: 0, bet: 0, level: 0 },
+};
+const DEFAULT_TABLES = {
+  roulette: { bets: {}, last: [] },
+  craps: { bets: CRAPS_EMPTY, point: null, log: [] },
+};
+const DEFAULT_TOTALS = { gambled: 0, biggest: 0, net: 0, hands: 0 };
+const isObj = (x) => x && typeof x === "object" && !Array.isArray(x);
+function loadSave() {
+  try {
+    const raw = typeof localStorage !== "undefined" && localStorage.getItem(SAVE_KEY);
+    if (!raw) return null;
+    const d = JSON.parse(raw);
+    if (!isObj(d) || typeof d.balance !== "number" || !isFinite(d.balance)) return null;
+    return {
+      balance: d.balance,
+      chip: CHIPS.includes(d.chip) ? d.chip : 25,
+      muted: !!d.muted,
+      history: Array.isArray(d.history) ? d.history.slice(0, 200) : [],
+      totals: isObj(d.totals) ? { ...DEFAULT_TOTALS, ...d.totals } : DEFAULT_TOTALS,
+      slotSaves: Object.fromEntries(Object.entries(DEFAULT_SLOT_SAVES).map(([k, v]) => [k, isObj(d.slotSaves?.[k]) ? { ...v, ...d.slotSaves[k] } : v])),
+      tables: {
+        roulette: isObj(d.tables?.roulette) && isObj(d.tables.roulette.bets) ? { ...DEFAULT_TABLES.roulette, ...d.tables.roulette } : DEFAULT_TABLES.roulette,
+        craps: isObj(d.tables?.craps) && isObj(d.tables.craps.bets)
+          ? { ...DEFAULT_TABLES.craps, ...d.tables.craps, bets: { ...CRAPS_EMPTY, ...d.tables.craps.bets } }
+          : DEFAULT_TABLES.craps,
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
 function GildedFeltCasino() {
-  const [balance, setBalance] = useState(1000);
-  const [chip, setChip] = useState(25);
+  const [saved] = useState(loadSave);
+  const [balance, setBalance] = useState(saved ? saved.balance : 1000);
+  const [chip, setChip] = useState(saved ? saved.chip : 25);
   const [tab, setTab] = useState("lobby");
-  const [history, setHistory] = useState([]);
+  const [history, setHistory] = useState(saved ? saved.history : []);
+  // Lifetime stats are kept as running totals; the ledger itself only shows the latest 200 rounds
+  const [totals, setTotals] = useState(saved ? saved.totals : DEFAULT_TOTALS);
   const [floats, setFloats] = useState([]);
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState(null);
-  const [muted, setMuted] = useState(false);
+  const [muted, setMuted] = useState(saved ? saved.muted : false);
   const [showHistory, setShowHistory] = useState(false);
   // Slot hall: chosen machine and each machine's pending free spins live here, so leaving a table doesn't lose them
   const [slotMachine, setSlotMachine] = useState(null);
-  const [slotSaves, setSlotSaves] = useState({
-    gilded: { freeSpins: 0, bet: 0 },
-    critters: { freeSpins: 0, bet: 0, mult: 1 },
-    candy: { freeSpins: 0, bet: 0, level: 0 },
-  });
+  const [slotSaves, setSlotSaves] = useState(saved ? saved.slotSaves : DEFAULT_SLOT_SAVES);
   const slotSaveFor = useCallback((id) => (fn) =>
     setSlotSaves((s) => ({ ...s, [id]: typeof fn === "function" ? fn(s[id]) : fn })), []);
+  // Chips on the roulette and craps layouts live here too, so switching tables doesn't sweep them away
+  const [tables, setTables] = useState(saved ? saved.tables : DEFAULT_TABLES);
+  const tableSaveFor = useMemo(() => {
+    const make = (id) => (fn) => setTables((t) => ({ ...t, [id]: typeof fn === "function" ? fn(t[id]) : fn }));
+    return { roulette: make("roulette"), craps: make("craps") };
+  }, []);
   const balanceRef = useRef(balance);
   balanceRef.current = balance;
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(SAVE_KEY, JSON.stringify({ balance, chip, muted, history, totals, slotSaves, tables }));
+    } catch { /* storage full or blocked: keep playing without saving */ }
+  }, [balance, chip, muted, history, totals, slotSaves, tables]);
 
   useEffect(() => { audioEnabled = !muted; }, [muted]);
 
@@ -2171,26 +2267,23 @@ function GildedFeltCasino() {
 
   const wallet = useMemo(() => ({
     get balance() { return balanceRef.current; },
-    stake(amt) { setBalance((b) => b - amt); },
-    refund(amt) { setBalance((b) => b + amt); },
+    stake(amt) { setBalance((b) => cents(b - amt)); },
+    refund(amt) { setBalance((b) => cents(b + amt)); },
     resolve(game, wager, payout) {
-      setBalance((b) => b + payout);
-      const net = payout - wager;
+      payout = cents(payout);
+      setBalance((b) => cents(b + payout));
+      const net = cents(payout - wager);
       if (net !== 0) pushFloat(net);
       setHistory((h) => [{ game, time: now(), wager, payout, net }, ...h].slice(0, 200));
+      setTotals((t) => ({ gambled: cents(t.gambled + wager), biggest: Math.max(t.biggest, net), net: cents(t.net + net), hands: t.hands + 1 }));
     },
   }), []);
   // balance getter reads ref so games see fresh values without re-creating wallet
   const walletWithBalance = { ...wallet, balance };
 
-  const deposit = () => { SFX.chip(); setBalance((b) => b + 1000); pushFloat(1000); };
+  const deposit = () => { SFX.chip(); setBalance((b) => cents(b + 1000)); pushFloat(1000); };
 
-  const stats = useMemo(() => {
-    const gambled = history.reduce((a, h) => a + h.wager, 0);
-    const biggest = history.reduce((a, h) => Math.max(a, h.net), 0);
-    const net = history.reduce((a, h) => a + h.net, 0);
-    return { gambled, biggest, net, hands: history.length };
-  }, [history]);
+  const stats = totals;
 
   const go = (id) => {
     if (id === tab && !(id === "slots" && slotMachine && !busy)) return;
@@ -2313,12 +2406,12 @@ function GildedFeltCasino() {
         )}
 
         {tab === "blackjack" && <Blackjack wallet={walletWithBalance} chip={chip} setBusy={setBusy} />}
-        {tab === "roulette" && <Roulette wallet={walletWithBalance} chip={chip} setBusy={setBusy} />}
+        {tab === "roulette" && <Roulette wallet={walletWithBalance} chip={chip} setBusy={setBusy} save={tables.roulette} setSave={tableSaveFor.roulette} />}
         {tab === "slots" && (
           <SlotsHall wallet={walletWithBalance} chip={chip} busy={busy} setBusy={setBusy}
             machine={slotMachine} setMachine={setSlotMachine} saves={slotSaves} saveFor={slotSaveFor} />
         )}
-        {tab === "craps" && <Craps wallet={walletWithBalance} chip={chip} setBusy={setBusy} />}
+        {tab === "craps" && <Craps wallet={walletWithBalance} chip={chip} setBusy={setBusy} save={tables.craps} setSave={tableSaveFor.craps} />}
         {tab === "baccarat" && <Baccarat wallet={walletWithBalance} chip={chip} setBusy={setBusy} />}
         {tab === "videopoker" && <VideoPoker wallet={walletWithBalance} chip={chip} setBusy={setBusy} />}
       </main>
