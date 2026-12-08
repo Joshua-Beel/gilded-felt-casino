@@ -171,6 +171,25 @@ function handValue(cards) {
   return { total, soft: aces > 0 };
 }
 
+// Card faces size their type from the card's own width (container query units),
+// so ranks and pips stay in proportion at every card size and can't spill off the card.
+const CARD_FACE_STYLE = { containerType: "inline-size", WebkitTextSizeAdjust: "100%", textSizeAdjust: "100%" };
+const CARD_INDEX_STYLE = { fontSize: "24cqw", lineHeight: 1, letterSpacing: "-0.06em" };
+const CARD_INDEX_SUIT_STYLE = { fontSize: "18cqw", lineHeight: 1 };
+const CARD_PIP_STYLE = { fontSize: "50cqw", lineHeight: 1 };
+
+function CardIndex({ card, flipped }) {
+  return (
+    <div
+      className={`absolute flex flex-col items-center font-bold ${flipped ? "bottom-[6%] right-[7%] rotate-180" : "top-[6%] left-[7%]"}`}
+      style={CARD_INDEX_STYLE}
+    >
+      <span>{card.r}</span>
+      <span style={CARD_INDEX_SUIT_STYLE}>{card.s}</span>
+    </div>
+  );
+}
+
 function PlayingCard({ card, hidden, delay = 0 }) {
   const red = card && (card.s === "♥" || card.s === "♦");
   return (
@@ -180,13 +199,16 @@ function PlayingCard({ card, hidden, delay = 0 }) {
     >
       {hidden ? (
         <div className="w-full h-full rounded-lg bg-gradient-to-br from-slate-800 to-slate-950 border-2 border-yellow-500/60 flex items-center justify-center">
-          <div className="w-8 h-12 rounded border border-yellow-500/40 bg-[repeating-linear-gradient(45deg,#eab30833_0_3px,transparent_3px_6px)]" />
+          <div className="w-[60%] h-[66%] rounded border border-yellow-500/40 bg-[repeating-linear-gradient(45deg,#eab30833_0_3px,transparent_3px_6px)]" />
         </div>
       ) : (
-        <div className={`w-full h-full rounded-lg bg-gradient-to-br from-white to-slate-200 border border-slate-300 p-1 flex flex-col justify-between ${red ? "text-red-600" : "text-slate-900"}`}>
-          <div className="text-sm font-bold leading-none">{card.r}<div className="text-xs">{card.s}</div></div>
-          <div className="text-2xl text-center leading-none">{card.s}</div>
-          <div className="text-sm font-bold leading-none rotate-180 self-end">{card.r}<div className="text-xs">{card.s}</div></div>
+        <div
+          className={`w-full h-full rounded-lg bg-gradient-to-br from-white to-slate-200 border border-slate-300 relative overflow-hidden select-none ${red ? "text-red-600" : "text-slate-900"}`}
+          style={CARD_FACE_STYLE}
+        >
+          <CardIndex card={card} />
+          <div className="absolute inset-0 flex items-center justify-center" style={CARD_PIP_STYLE}>{card.s}</div>
+          <CardIndex card={card} flipped />
         </div>
       )}
     </div>
